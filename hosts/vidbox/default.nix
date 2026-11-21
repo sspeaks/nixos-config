@@ -9,7 +9,8 @@ let
   edgeAddress = "10.10.0.4";
 in
 # Home server (physical i7-8700): video, ai-coaching, the todo-tui daemon on the
-  # tailnet, and the fleet controller that runs update-fleet.
+  # tailnet, the fleet controller that runs update-fleet, and the WoW Forever
+  # auction house data collector.
   # Register the host's SSH-derived age identity and re-encrypt its secrets first.
 {
   imports = [
@@ -20,6 +21,7 @@ in
     ./ai-coaching.nix
     ./todo-tui.nix
     ./fleet-controller.nix
+    ./wow-forever-collector.nix
     ../../modules/restic-offsite.nix
     inputs.home-manager.nixosModules.home-manager
     inputs.determinate.nixosModules.default
