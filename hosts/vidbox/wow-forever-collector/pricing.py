@@ -29,9 +29,9 @@ FEEDS = ("commodities", "auctions")  # commodities: unit_price per stack; auctio
 # AuctionatorFill.lua does the same; both are tested on addon/test/skip-5pct-vectors.json.
 SKIP_FRAC = 0.05
 CUT = {ALLIANCE: 0.05, BLACKWATER: 0.15}
-# UNVERIFIED: the 24h deposit as a share of the vendor price, per unit. Ticket 10 of the edge
-# effort never confirmed the 12/24/48h rates (5/20/60%); 20% is the prototype simulator's guess.
-DEPOSIT_RATE_24H = 0.20
+# The 24h deposit as a share of the vendor price. Listings last 2/8/24h at 5/20/60% of the
+# vendor value, rounded down to the copper (checked in game 2026-11-22, edge ticket 38).
+DEPOSIT_RATE_24H = 0.60
 BW_BADGE_MIN = 0.10  # show "BW +N%" only when Blackwater's net beats Alliance's by >= 10%
 BW_MIN_VOLUME = 0.20  # ...and Blackwater lists at least 20% as many units as Alliance
 MAX_PAIR_GAP = dt.timedelta(hours=3)  # longer gaps between snapshots don't count toward sold/day
