@@ -23,7 +23,8 @@
 #   player's ntfy.sh topic.
 # - wow-forever-remind: 08:00 Pacific daily, runs remind.py: pushes each dated reminder
 #   in reminders.txt (Dec 9 buys, deadlines, Wayfinder tickets opening) once, on its date.
-# - wow-forever-inventory: every 15 min, runs dashboard.py: pulls ForeverScribe.lua
+# - wow-forever-inventory: every minute, runs dashboard.py: asks wowpc for the save file's
+#   modification time and, only when it changed or a new price snapshot arrived, pulls ForeverScribe.lua
 #   (SavedVariables) from the player's Windows PC (wowpc, WSL sshd, over Tailscale),
 #   prices every character's bags from the archive and writes the inventory dashboard
 #   to inventory/site/. PC off: keeps the last copy and succeeds. The key is
@@ -31,7 +32,7 @@
 # - wow-forever-inventory-serve: `tailscale serve` puts that directory at
 #   https://vidbox.<tailnet>.ts.net:8443/ (tailnet only; :443 is todo-tui's).
 # - wow-forever-alert@<job>: runs when any job above fails and pushes
-#   "<job> FAILED" to the same ntfy topic.
+#   "<job> FAILED" to the same ntfy topic, at most once an hour per job.
 #
 # Data: /var/lib/wow-forever (raw gzipped responses, collector.log, state.json).
 # Every missed hour is history lost for good, so it is also in restic-offsite.
@@ -123,6 +124,10 @@ in
     description = "WoW Forever: push a failure alert for %i";
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
+    # At most one alert per job an hour: the inventory job retries every minute, and a broken
+    # key shouldn't page 60 times an hour. Later failures in the hour show in the journal only.
+    startLimitIntervalSec = 3600;
+    startLimitBurst = 1;
     serviceConfig = {
       Type = "oneshot";
       ExecStart = "${alert} %i";
@@ -239,9 +244,8 @@ in
   systemd.timers.wow-forever-inventory = {
     wantedBy = [ "timers.target" ];
     timerConfig = {
-      OnCalendar = "*:0/15";
-      Persistent = true;
-      RandomizedDelaySec = 30;
+      OnCalendar = "minutely"; # a save shows on the dashboard within about a minute
+      AccuracySec = "1s";
     };
   };
 

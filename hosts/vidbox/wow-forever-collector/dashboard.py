@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Inventory dashboard job: pull the player's bags from the PC, price them, write the site.
 
-Spec: .scratch/inventory-dashboard/spec.md (Pieces 2 and 3). Runs every 15 minutes on vidbox.
+Spec: .scratch/inventory-dashboard/spec.md (Pieces 2 and 3). Runs every minute on vidbox.
 
+  0. Ask the PC for the SavedVariables file's modification time (`mtime`, one short SSH call).
+     Go on only if it changed since the last pull, or a price snapshot arrived since the last
+     build (or, PC on, since the last push). Otherwise print "no change" and stop. State:
+     <data>/inventory/check.json.
   1. Pull ForeverScribe.lua (SavedVariables) from wowpc over SSH into <data>/inventory/.
      PC off or asleep: keep the last copy and carry on (not a failure).
   2. Price every character's bags with pricing.price_bags.
@@ -10,7 +14,7 @@ Spec: .scratch/inventory-dashboard/spec.md (Pieces 2 and 3). Runs every 15 minut
   4. If the pull reached the PC, push Prices.lua (the same Suggestions) into ForeverScribe's
      add-on folder for the tooltip. The PC side is addon/wowpc-gate.sh.
 
-Usage: dashboard.py            pull, price, write, push; exit 1 only if the pull or push failed
+Usage: dashboard.py            check, then pull, price, write, push; exit 1 only if a call failed
                                for a reason other than the PC being unreachable (bad key, file
                                missing, Prices.lua refused)
        dashboard.py --no-pull  price and write from the last copy
@@ -36,7 +40,8 @@ from read_sv import parse  # noqa: E402
 import pricing  # noqa: E402
 
 # The PC side is addon/wowpc-gate.sh, the forced command on vidbox's key: it only answers
-# `pull` (cat the SavedVariables file) and `push-prices` (stdin -> ForeverScribe/Prices.lua).
+# `mtime` (the SavedVariables file's modification time), `pull` (cat that file) and
+# `push-prices` (stdin -> ForeverScribe/Prices.lua).
 
 # ssh's messages when the PC (or WSL on it) is off, asleep or still booting: skip quietly.
 UNREACHABLE = re.compile(r"timed out|No route to host|Connection refused|Network is unreachable"
@@ -368,34 +373,88 @@ def prices_lua(inv, generated_at):
 
 # ---- One timer run --------------------------------------------------------------------------
 
+def saved_mtime(ssh):
+    """Modification time (unix secs) of the SavedVariables file on the PC: one short SSH call.
+    Returns it, or "offline"; raises PullError if the PC answered with anything else."""
+    try:
+        p = subprocess.run([*ssh, "mtime"], capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return "offline"
+    err = p.stderr.decode(errors="replace").strip()
+    out = p.stdout.decode(errors="replace").strip()
+    if p.returncode == 0 and out.isdigit():
+        return int(out)
+    if _offline(p.returncode, err):
+        return "offline"
+    raise PullError(f"mtime: ssh exited {p.returncode}: {(err or out)[-500:]}")
+
+
+def newest_snapshot(data):
+    """File name of the newest price snapshot in the archive (any feed, either Market), or None."""
+    names = [f.name for f in (Path(data) / "blizzard").glob("*/house-*/*/*/*/*.json.gz")]
+    return max(names, default=None)
+
+
+def _load_state(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
 def run(data, ssh, hold=None, today=None):
-    """Pull, price, write the site, push Prices.lua. Returns the exit code: 0, or 1 if the pull
-    or the push failed with the PC on."""
+    """One timer run (every minute). Asks the PC for the save's modification time, and does the
+    full run (pull, price, write the site, push Prices.lua) only if the save changed since the
+    last pull or a price snapshot arrived since the last build or push. Returns the exit code:
+    0, or 1 if a call to the PC failed with the PC on."""
     data = Path(data)
     inv_dir = data / "inventory"
     lua = inv_dir / "ForeverScribe.lua"
-    failed, pulled = None, None
+    state_file = inv_dir / "check.json"
+    state = _load_state(state_file)
+    snapshot = newest_snapshot(data)
+    failed, pulled, mtime = None, None, None
     if ssh:
+        try:
+            mtime = saved_mtime(ssh)
+        except PullError as e:
+            failed = e
+            print(f"check FAILED: {e}", file=sys.stderr)
+    online = isinstance(mtime, int)
+    new_save = online and mtime != state.get("sv_mtime")
+    if (ssh and not failed and not new_save and snapshot == state.get("built")
+            and not (online and snapshot != state.get("pushed")) and (inv_dir / "site" / "index.html").exists()):
+        print("no change")
+        return 0
+    if online:
         try:
             pulled = pull(lua, ssh)
             print(f"pull: {pulled}")
         except PullError as e:
             failed = e
             print(f"pull FAILED, keeping the last copy: {e}", file=sys.stderr)
+    elif ssh and not failed:
+        print("pull: offline")
     inv = None
     if lua.exists():
         inv = inventory(lua.read_text(encoding="utf-8", errors="replace"), data, hold=hold, today=today,
                         cache_dir=data / "pricing-cache")
     write_site(inv_dir / "site", inv)
-    if pulled == "pulled" and inv:  # PC on: refresh the tooltip's prices too
-        try:
-            print(f"push Prices.lua: {push(prices_lua(inv, time.time()), ssh)}")
-        except PushError as e:
-            failed = e
-            print(f"push Prices.lua FAILED: {e}", file=sys.stderr)
+    state["built"] = snapshot
+    if pulled == "pulled":
+        state["sv_mtime"] = mtime
+        if inv:  # PC on: refresh the tooltip's prices too
+            try:
+                print(f"push Prices.lua: {push(prices_lua(inv, time.time()), ssh)}")
+                state["pushed"] = snapshot
+            except PushError as e:
+                failed = e
+                print(f"push Prices.lua FAILED: {e}", file=sys.stderr)
     for c in (inv or {}).get("characters", []):
         print(f"{c['name']}: {len(c['rows'])} items, net {pricing.money(c['total_net'])}, "
               f"bags as of {_ts(c['inventory_as_of'])}")
+    if ssh:
+        _write(state_file, json.dumps(state))
     return 1 if failed else 0
 
 
