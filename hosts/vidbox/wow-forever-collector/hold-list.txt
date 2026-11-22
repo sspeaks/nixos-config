@@ -1,0 +1,10 @@
+# Hold list: items to Hold until a date, for a reason the price history can't show.
+# item_id | hold-until YYYY-MM-DD | reason
+# Overrides the dashboard's price-based Suggestion through the hold-until date (UTC).
+# Dec 9 positioning plan (edge effort ticket 24): flask herbs, Death Lotus, Onyxia fire inputs.
+248821 | 2026-12-09 | Dec 9 raid unlock: Demonsage
+248823 | 2026-12-09 | Dec 9 raid unlock: Marefoil
+248822 | 2026-12-09 | Dec 9 raid unlock: Death Lotus
+7068 | 2026-12-09 | Dec 9 raid unlock: Onyxia fire input (Elemental Fire)
+13457 | 2026-12-09 | Dec 9 raid unlock: Onyxia fire input (Greater Fire Protection Potion)
+7077 | 2026-12-09 | Dec 9 raid unlock: Onyxia fire input (Heart of Fire)

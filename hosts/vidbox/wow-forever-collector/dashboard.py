@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Inventory dashboard job: pull the player's bags from the PC, price them, write the site.
+
+Spec: .scratch/inventory-dashboard/spec.md (Pieces 2 and 3). Runs every 15 minutes on vidbox.
+
+  1. Pull ForeverScribe.lua (SavedVariables) from wowpc over SSH into <data>/inventory/.
+     PC off or asleep: keep the last copy and carry on (not a failure).
+  2. Price every character's bags with pricing.price_bags.
+  3. Write the static site to <data>/inventory/site/ (index.html, <Character>/index.html).
+
+Usage: dashboard.py            pull, price, write; exit 1 only if the pull failed for a reason
+                               other than the PC being unreachable (bad key, file missing)
+       dashboard.py --no-pull  price and write from the last copy
+
+Env: WOWF_DATA_DIR (archive root), WOWF_SSH (ssh binary), WOWF_WOWPC (ssh destination),
+WOWF_WOWPC_KNOWN_HOSTS (pinned host key file), CREDENTIALS_DIRECTORY/wowpc (private key).
+Without them it uses `ssh wowpc` and the caller's ssh config. Stdlib only.
+"""
+import datetime as dt
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.append(str(HERE.parent / "addon"))  # read_sv.py: beside this file on vidbox, in addon/ here
+from read_sv import parse  # noqa: E402
+
+import pricing  # noqa: E402
+
+SV = "/mnt/c/Program Files (x86)/World of Warcraft/_forever_/WTF/Account/SWIFTSTRIKER/SavedVariables/ForeverScribe.lua"
+# ssh's messages when the PC (or WSL on it) is off, asleep or still booting: skip quietly.
+UNREACHABLE = re.compile(r"timed out|No route to host|Connection refused|Network is unreachable"
+                         r"|Could not resolve|Connection closed|Connection reset|kex_exchange_identification")
+
+
+class PullError(Exception):
+    """The PC answered but the pull failed (rejected key, changed host key, file missing)."""
+
+
+def pull(dest, ssh):
+    """Copy the SavedVariables file from the PC to dest. ssh: argv up to the destination host.
+    Returns "pulled" or "offline" (the last copy is kept); raises PullError otherwise."""
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    try:
+        with open(part, "wb") as out:
+            p = subprocess.run([*ssh, f"cat '{SV}'"], stdout=out, stderr=subprocess.PIPE, timeout=120)
+    except subprocess.TimeoutExpired:
+        part.unlink(missing_ok=True)
+        return "offline"
+    err = p.stderr.decode(errors="replace").strip()
+    if p.returncode == 0:
+        os.replace(part, dest)
+        return "pulled"
+    part.unlink(missing_ok=True)
+    if p.returncode == 255 and UNREACHABLE.search(err):
+        return "offline"
+    raise PullError(f"ssh exited {p.returncode}: {err[-500:]}")
+
+
+NAME = re.compile(r"\|h\[(.*?)\]\|h")
+QUALITY = re.compile(r"^\|c[fF]{2}([0-9a-fA-F]{6})")
+
+
+def _rows(slots):
+    """Collapse slots into one bag entry per (item, bound, quest), in first-seen order."""
+    rows = {}
+    for s in slots or []:
+        key = (s["itemId"], bool(s.get("bound")), bool(s.get("quest")))
+        if key not in rows:
+            link = s.get("link") or ""
+            name, color = NAME.search(link), QUALITY.search(link)
+            rows[key] = {"item_id": s["itemId"], "count": 0, "vendor_price": s.get("sellCopper") or 0,
+                         "bound": key[1], "quest": key[2],
+                         "name": name.group(1) if name else f"item {s['itemId']}",
+                         "color": "#" + color.group(1).lower() if color else None}
+        rows[key]["count"] += s.get("count") or 1
+    return list(rows.values())
+
+
+def _sort_key(r):
+    return (r["total_net"] is None, -(r["total_net"] or 0), -(r["vendor_price"] * r["count"]), r["name"])
+
+
+def inventory(sv_text, archive, hold=None, today=None, cache_dir=None):
+    """Price every character's bags. Returns {"prices_as_of", "saved_at", "characters": [
+    {"name", "inventory_as_of", "total_net", "rows": [priced item + name, color, bound, quest]}]},
+    characters by name, rows by total net value (unpriced last)."""
+    db = parse(sv_text).get("ForeverScribeDB") or {}
+    chars = [(c.get("name") or key, c.get("at"), _rows(c.get("slots")))
+             for key, c in sorted((db.get("bags") or {}).items())]
+    entries = [r for _, _, rows in chars for r in rows]
+    priced = pricing.price_bags(entries, archive, hold=hold, today=today, cache_dir=cache_dir)
+    it = iter(priced["items"])
+    out = []
+    for name, at, rows in chars:
+        rows = [{**r, **next(it)} for r in rows]
+        rows.sort(key=_sort_key)
+        out.append({"name": name,
+                    "inventory_as_of": dt.datetime.fromtimestamp(at, dt.timezone.utc) if at else None,
+                    "total_net": sum(r["total_net"] or 0 for r in rows), "rows": rows})
+    saved = db.get("savedAt")
+    return {"prices_as_of": priced["prices_as_of"],
+            "saved_at": dt.datetime.fromtimestamp(saved, dt.timezone.utc) if saved else None,
+            "characters": out}
+
+
+# ---- The site -------------------------------------------------------------------------------
+# Static files: index.html, <Character>/index.html, and dashboard.css/.js (copied from beside
+# this file). Pages render fully without JS; dashboard.js adds local times and the item charts.
+ASSETS = ("dashboard.css", "dashboard.js")
+SPARK_W, SPARK_H = 96, 24
+
+
+def _ts(t):
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(t, dt.datetime) else t
+
+
+def _time(t):
+    """A <time> that dashboard.js rewrites to local time; UTC text without JS."""
+    if not t:
+        return "never"
+    iso = _ts(t)
+    return f'<time datetime="{iso}">{iso[:16].replace("T", " ")} UTC</time>'
+
+
+def _money(c):
+    return "" if c is None else pricing.money(c)
+
+
+def _pct(x):
+    if x is None:
+        return '<span class="muted">–</span>'
+    arrow = "▲" if x > 0 else "▼" if x < 0 else ""
+    return f"{arrow}{abs(round(x * 100))}%" if arrow else "0%"
+
+
+def _epoch_min(iso):
+    t = dt.datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    return int(t.timestamp() // 60)
+
+
+def _spark(points):
+    """Inline SVG of the last 7 days of list price, one series, end dot."""
+    pts = [(_epoch_min(p["t"]), p["price"]) for p in points]
+    if pts:
+        end = pts[-1][0]
+        pts = [(t, p) for t, p in pts if t >= end - 7 * 1440]
+    if len(pts) < 2:
+        return ""
+    t0, end = pts[0][0], pts[-1][0]
+    lo, hi = min(p for _, p in pts), max(p for _, p in pts)
+    pad = 3
+
+    def xy(t, p):
+        x = pad + (t - t0) / max(end - t0, 1) * (SPARK_W - 2 * pad)
+        y = SPARK_H - pad - ((p - lo) / (hi - lo) if hi > lo else 0.5) * (SPARK_H - 2 * pad)
+        return x, y
+    line = " ".join("%.1f,%.1f" % xy(t, p) for t, p in pts)
+    ex, ey = xy(*pts[-1])
+    return (f'<svg class="spark" width="{SPARK_W}" height="{SPARK_H}" viewBox="0 0 {SPARK_W} {SPARK_H}" '
+            f'role="img" aria-label="7-day list price, {_money(lo)} to {_money(hi)}">'
+            f'<polyline points="{line}"/><circle cx="{ex:.1f}" cy="{ey:.1f}" r="3"/></svg>')
+
+
+def _detail(r):
+    """What dashboard.js needs to draw a row's chart: compact [minute, price, qty] arrays."""
+    s = r["series"]
+    return {"name": r["name"], "vendor": r["vendor_price"] or None,
+            "low": r["low_7d"], "median": r["median_7d"], "high": r["high_7d"], "spd": r["sold_per_day"],
+            "a": [[_epoch_min(p["t"]), p["price"], p["qty"]] for p in s["alliance"]],
+            "b": [[_epoch_min(p["t"]), p["price"]] for p in s["blackwater"]]}
+
+
+def _json_script(id_, obj):
+    data = json.dumps(obj, separators=(",", ":")).replace("<", "\\u003c")
+    return f'<script type="application/json" id="{id_}">{data}</script>'
+
+
+def _page(title, body, depth):
+    up = "../" * depth
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(title)}</title>
+<link rel="stylesheet" href="{up}dashboard.css">
+</head>
+<body>
+<main>
+{body}
+</main>
+<script src="{up}dashboard.js"></script>
+</body>
+</html>
+"""
+
+
+FOOT = ("Suggestions come from a fixed rule that has never been Backtested: a lean, not a Recommendation.")
+
+
+def render_index(inv):
+    e = html.escape
+    if not inv or not inv["characters"]:
+        body = ('<h1>Inventory</h1><p class="empty">No inventory yet. It appears after the next '
+                '<code>/reload</code> or logout in game, once the PC is on.</p>')
+        return _page("Inventory", body, 0)
+    rows = "".join(
+        f'<tr><th scope="row"><a href="{e(c["name"])}/">{e(c["name"])}</a></th>'
+        f'<td>{_time(c["inventory_as_of"])}</td><td class="num">{_money(c["total_net"])}</td></tr>'
+        for c in inv["characters"])
+    body = f"""<h1>Inventory</h1>
+<p class="meta">Prices as of {_time(inv["prices_as_of"])} · Alliance Market</p>
+<div class="scroll"><table class="chars">
+<thead><tr><th scope="col">Character</th><th scope="col">Last save</th>
+<th scope="col" class="num">Net value of bags</th></tr></thead>
+<tbody>{rows}</tbody></table></div>
+<p class="foot">{FOOT}</p>"""
+    return _page("Inventory", body, 0)
+
+
+def _row(key, r):
+    e = html.escape
+    quality = f' style="--q:{r["color"]}"' if r.get("color") else ""
+    if r["list_price"] is not None:
+        price = _money(r["list_price"])
+    elif r["vendor_price"]:
+        price = f'<span class="muted">vendor {_money(r["vendor_price"])}</span>'
+    else:
+        price = ""
+    bw = f'<span class="badge">{e(r["bw_badge"])}</span>' if r["bw_badge"] else ""
+    return (f'<tr class="item" data-key="{key}">'
+            f'<th scope="row"><button type="button" class="expand" aria-expanded="false"{quality}>'
+            f'<span class="q" aria-hidden="true"></span>{e(r["name"])}</button></th>'
+            f'<td class="num">{r["count"]}</td>'
+            f'<td><span class="sugg sugg-{r["suggestion"].lower()}">{r["suggestion"]}</span> '
+            f'<span class="reason">{e(r["reason"])}</span></td>'
+            f'<td class="num">{price}</td>'
+            f'<td class="num">{_money(r["total_net"])}</td>'
+            f'<td class="num">{_pct(r["change_24h"])}</td>'
+            f'<td class="num">{_pct(r["change_7d"])}</td>'
+            f'<td class="sparkcell">{_spark(r["series"]["alliance"])}</td>'
+            f'<td>{bw}</td></tr>')
+
+
+def render_character(c, prices_as_of):
+    rows = c["rows"]
+    table = ('<p class="empty">Bags are empty.</p>' if not rows else
+             '<div class="scroll"><table class="items"><thead><tr>'
+             '<th scope="col">Item</th><th scope="col" class="num">Qty</th><th scope="col">Suggestion</th>'
+             '<th scope="col" class="num">List price</th><th scope="col" class="num">Net value</th>'
+             '<th scope="col" class="num">24h</th><th scope="col" class="num">7d</th>'
+             '<th scope="col">7 days</th><th scope="col">Blackwater</th></tr></thead><tbody>'
+             + "".join(_row(f"r{n}", r) for n, r in enumerate(rows)) + "</tbody></table></div>")
+    body = f"""<nav><a href="../">← All characters</a></nav>
+<h1>{html.escape(c["name"])}</h1>
+<p class="meta">Inventory as of {_time(c["inventory_as_of"])} · Prices as of {_time(prices_as_of)}</p>
+<div class="tile"><span class="label">Net value of bags</span>
+<span class="value">{_money(c["total_net"])}</span></div>
+{table}
+<p class="foot">List price: Alliance, after skipping the cheapest 5% of listed units for Commodities.
+Net value: after the 5% cut and a 24h deposit (rate unverified). Click an item for its price history.
+{FOOT}</p>
+{_json_script("details", {f"r{n}": _detail(r) for n, r in enumerate(rows)})}"""
+    return _page(f"{c['name']} · Inventory", body, 1)
+
+
+def _write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def write_site(site, inv):
+    site = Path(site)
+    for a in ASSETS:
+        _write(site / a, (HERE / a).read_text(encoding="utf-8"))
+    for c in (inv or {}).get("characters", []):
+        _write(site / c["name"] / "index.html", render_character(c, inv["prices_as_of"]))
+    _write(site / "index.html", render_index(inv))
+
+
+# ---- One timer run --------------------------------------------------------------------------
+
+def run(data, ssh, hold=None, today=None):
+    """Pull, price, write. Returns the exit code: 0, or 1 if the pull failed with the PC on."""
+    data = Path(data)
+    inv_dir = data / "inventory"
+    lua = inv_dir / "ForeverScribe.lua"
+    failed = None
+    if ssh:
+        try:
+            print(f"pull: {pull(lua, ssh)}")
+        except PullError as e:
+            failed = e
+            print(f"pull FAILED, keeping the last copy: {e}", file=sys.stderr)
+    inv = None
+    if lua.exists():
+        inv = inventory(lua.read_text(encoding="utf-8", errors="replace"), data, hold=hold, today=today,
+                        cache_dir=data / "pricing-cache")
+    write_site(inv_dir / "site", inv)
+    for c in (inv or {}).get("characters", []):
+        print(f"{c['name']}: {len(c['rows'])} items, net {pricing.money(c['total_net'])}, "
+              f"bags as of {_ts(c['inventory_as_of'])}")
+    return 1 if failed else 0
+
+
+def ssh_command():
+    """ssh argv up to the host, from the unit's env; plain `ssh wowpc` when run by hand."""
+    cmd = [os.environ.get("WOWF_SSH", "ssh"), "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    known = os.environ.get("WOWF_WOWPC_KNOWN_HOSTS")
+    if known:
+        cmd += ["-F", "/dev/null", "-o", f"UserKnownHostsFile={known}", "-o", "GlobalKnownHostsFile=/dev/null",
+                "-o", "StrictHostKeyChecking=yes"]
+    creds = os.environ.get("CREDENTIALS_DIRECTORY")
+    if creds:
+        cmd += ["-i", f"{creds}/wowpc", "-o", "IdentitiesOnly=yes"]
+    return cmd + [os.environ.get("WOWF_WOWPC", "wowpc")]
+
+
+def main(argv):
+    data = Path(os.environ.get("WOWF_DATA_DIR") or Path.home() / "wow-forever-data")
+    return run(data, None if "--no-pull" in argv else ssh_command())
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

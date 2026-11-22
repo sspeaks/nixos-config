@@ -23,6 +23,13 @@
 #   player's ntfy.sh topic.
 # - wow-forever-remind: 08:00 Pacific daily, runs remind.py: pushes each dated reminder
 #   in reminders.txt (Dec 9 buys, deadlines, Wayfinder tickets opening) once, on its date.
+# - wow-forever-inventory: every 15 min, runs dashboard.py: pulls ForeverScribe.lua
+#   (SavedVariables) from the player's Windows PC (wowpc, WSL sshd, over Tailscale),
+#   prices every character's bags from the archive and writes the inventory dashboard
+#   to inventory/site/. PC off: keeps the last copy and succeeds. The key is
+#   authorized on wowpc only from vidbox's tailnet IP (from=..., restrict).
+# - wow-forever-inventory-serve: `tailscale serve` puts that directory at
+#   https://vidbox.<tailnet>.ts.net:8443/ (tailnet only; :443 is todo-tui's).
 # - wow-forever-alert@<job>: runs when any job above fails and pushes
 #   "<job> FAILED" to the same ntfy topic.
 #
@@ -39,6 +46,17 @@ let
   digest = pkgs.writeShellScript "wow-forever-digest" ''
     exec ${pkgs.python3}/bin/python3 ${./wow-forever-collector}/digest.py "$@"
   '';
+
+  dashboard = pkgs.writeShellScript "wow-forever-dashboard" ''
+    exec ${pkgs.python3}/bin/python3 ${./wow-forever-collector}/dashboard.py "$@"
+  '';
+
+  # wowpc's WSL sshd host key, pinned (StrictHostKeyChecking=yes).
+  wowpc = "sspeaks@100.102.228.117";
+  wowpcKnownHosts = pkgs.writeText "wowpc-known-hosts" ''
+    100.102.228.117 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHX6Sop6RfKiKKxHiqk86+MVEEy6mQmCQpqtPh0u68cH
+  '';
+  inventorySite = "/var/lib/private/wow-forever/inventory/site";
 
   remind = pkgs.writeShellScript "wow-forever-remind" ''
     exec ${pkgs.python3}/bin/python3 ${./wow-forever-collector}/remind.py "$@"
@@ -87,6 +105,14 @@ in
   };
 
   sops.secrets.wow-forever-digest-env = {
+    format = "yaml";
+    sopsFile = ../../secrets/vidbox.yaml;
+    owner = "root";
+    mode = "0400";
+  };
+
+  # Private key (OpenSSH format) that wowpc's ~/.ssh/authorized_keys accepts from vidbox only.
+  sops.secrets.wow-forever-wowpc-ssh-key = {
     format = "yaml";
     sopsFile = ../../secrets/vidbox.yaml;
     owner = "root";
@@ -179,6 +205,73 @@ in
       OnCalendar = "*-*-* 08:00:00 America/Los_Angeles";
       Persistent = true;
     };
+  };
+
+  systemd.services.wow-forever-inventory = {
+    description = "WoW Forever: pull the player's bags from the PC and write the inventory dashboard";
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ];
+    unitConfig.OnFailure = onFailure;
+    environment = {
+      WOWF_DATA_DIR = "/var/lib/wow-forever";
+      WOWF_SSH = "${pkgs.openssh}/bin/ssh";
+      WOWF_WOWPC = wowpc;
+      WOWF_WOWPC_KNOWN_HOSTS = "${wowpcKnownHosts}";
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${dashboard}";
+      DynamicUser = true;
+      User = "wow-forever";
+      StateDirectory = "wow-forever";
+      StateDirectoryMode = "0750";
+      LoadCredential = "wowpc:${config.sops.secrets.wow-forever-wowpc-ssh-key.path}";
+      TimeoutStartSec = "10min";
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      PrivateDevices = true;
+      RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" ];
+    };
+  };
+
+  systemd.timers.wow-forever-inventory = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*:0/15";
+      Persistent = true;
+      RandomizedDelaySec = 30;
+    };
+  };
+
+  # tailscale serve needs the directory to exist, so the first dashboard run comes first.
+  systemd.services.wow-forever-inventory-serve = {
+    description = "WoW Forever: tailscale serve the inventory dashboard on :8443 (tailnet only)";
+    wantedBy = [ "multi-user.target" ];
+    wants = [ "tailscaled.service" "network-online.target" "wow-forever-inventory.service" ];
+    after = [
+      "tailscaled.service"
+      "tailscaled-autoconnect.service"
+      "network-online.target"
+      "wow-forever-inventory.service"
+    ];
+    path = [ config.services.tailscale.package pkgs.jq ];
+    unitConfig.StartLimitIntervalSec = 0;
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      Restart = "on-failure";
+      RestartSec = 30;
+      TimeoutStartSec = "15min";
+    };
+    script = ''
+      until tailscale status --json | jq -e '.BackendState == "Running" and .Self.DNSName != ""' >/dev/null; do
+        sleep 2
+      done
+      until [ -d ${inventorySite} ]; do sleep 10; done
+      tailscale serve --bg --https=8443 ${inventorySite} </dev/null
+    '';
   };
 
   systemd.services.wow-forever-snapshot =
