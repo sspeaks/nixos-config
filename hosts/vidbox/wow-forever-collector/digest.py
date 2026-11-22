@@ -258,12 +258,78 @@ def price_table(since):
     return out
 
 
+DM_CHARS = 30_000  # cap on the datamining section
+DM_PATHS_PER_ITEM = 8
+
+
+def item_line(i, rec):
+    p = rec.get("preview_item", {})
+    kind = "/".join(x for x in ((rec.get("item_class") or {}).get("name"),
+                                 (rec.get("item_subclass") or {}).get("name")) if x)
+    text = " ".join(x for x in [p.get("description"), *(s.get("description") for s in p.get("spells", []))] if x)
+    tags = ", ".join(x for x in (kind, (rec.get("quality") or {}).get("name")) if x)
+    return f"- {i} **{rec.get('name', '?')}**" + (f" ({tags})" if tags else "") + (
+        f": {' '.join(text.split())}" if text else "")
+
+
+def recipe_line(i, rec):
+    out = rec.get("crafted_item") or rec.get("alliance_crafted_item") or {}
+    mats = ", ".join(f"{r['quantity']}× {r['reagent'].get('name')} ({r['reagent'].get('id')})"
+                     for r in rec.get("reagents", []))
+    return (f"- recipe {i} **{rec.get('name', '?')}** ({rec.get('profession')}, {rec.get('category')})"
+            f" -> {out.get('name', '?')} ({out.get('id', '?')}); reagents: {mats or 'none listed'}")
+
+
+def datamining(since):
+    """Changes in the Forever-range item and recipe data saved since `since` (collect.py datamining)."""
+    diffs = [f for f in sorted((DATA / "datamining" / "diffs").glob("*.json.gz")) if parse_stamp(f.name) >= since]
+    if not diffs:
+        return ["_No changes in the item or recipe data in the window._"]
+    cur_f = DATA / "datamining" / "current.json.gz"
+    cur = json.loads(gzip.open(cur_f).read()) if cur_f.exists() else {"items": {}, "recipes": {}}
+    out = []
+    for f in diffs:
+        d = json.loads(gzip.open(f).read())
+        out.append(f"### Changes saved {f.name[:16]}\n")
+        if d["build"][0] != d["build"][1]:
+            out.append(f"- Data build changed: {d['build'][0]} -> {d['build'][1]}")
+        pub = d["hidden_items"]["now_published"]
+        if pub:
+            out.append("\n**Hidden recipe outputs now published** (Blizzard released their data):")
+            out += [item_line(i, cur["items"].get(i) or d["items"]["added"].get(i, {})) for i in pub]
+        for title, sec, fmt in (("New items", "items", item_line), ("New recipes", "recipes", recipe_line)):
+            added = {k: v for k, v in d[sec]["added"].items() if k not in pub}
+            if added:
+                out.append(f"\n**{title}:**")
+                out += [fmt(k, v) for k, v in sorted(added.items(), key=lambda kv: int(kv[0]))]
+        for sec in ("items", "recipes"):
+            ch = d[sec]["changed"]
+            if ch:
+                out.append(f"\n**Changed {sec}** (field: before -> after):")
+                for k, paths in sorted(ch.items(), key=lambda kv: int(kv[0])):
+                    name = cur[sec].get(k, {}).get("name", "?")
+                    shown = list(paths.items())[:DM_PATHS_PER_ITEM]
+                    more = f"; +{len(paths) - len(shown)} more fields" if len(paths) > len(shown) else ""
+                    out.append(f"- {k} **{name}**: " + "; ".join(f"`{p}`: {a!r} -> {b!r}" for p, (a, b) in shown) + more)
+            rem = d[sec]["removed"]
+            if rem:
+                out.append(f"\n**Removed {sec}:** " + ", ".join(f"{k} {v.get('name', '?')}" for k, v in rem.items()))
+        if d["hidden_items"]["newly_hidden"]:
+            out.append("\n**Newly hidden outputs (404):** " + ", ".join(d["hidden_items"]["newly_hidden"]))
+        out.append("")
+    text = "\n".join(out)
+    if len(text) > DM_CHARS:
+        text = text[:DM_CHARS] + "\n\n[... cut; full diffs in datamining/diffs/]"
+    return [text]
+
+
 def build_inputs(since, until, reason):
     parts = [
         f"# Digest inputs ({reason}): {since:%Y-%m-%d %H:%MZ} -> {until:%Y-%m-%d %H:%MZ}\n",
         "## Wowhead Forever RSS (headline and one sentence per article)\n", *wowhead(since),
         "\n## Blizzard staff posts (tracker excerpts, ~300 characters)\n", *tracker_posts(since),
         "\n## Full text of new or edited staff posts in Forever topics\n", *topic_changes(since),
+        "\n## Datamining: Forever item and recipe data changes (Blizzard API, daily)\n", *datamining(since),
         "\n## Commodity price table\n", *price_table(since),
     ]
     return "\n".join(parts) + "\n"

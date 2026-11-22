@@ -10,6 +10,7 @@ Usage:
   collect.py news       # Wowhead Forever RSS + Blizzard staff-post tracker + full text of
                         # changed Forever staff topics (run hourly)
   collect.py daily      # TSM CSVs
+  collect.py datamining # Forever-range item and recipe data; saves only what changed (run daily)
 
 Env / files:
   WOWF_DATA_DIR   archive root (default ~/wow-forever-data)
@@ -22,6 +23,7 @@ import datetime as dt
 import email.utils
 import fcntl
 import hashlib
+import http.client
 import gzip
 import json
 import os
@@ -129,9 +131,9 @@ def request(url, headers=None, data=None, retries=3):
         except urllib.error.HTTPError as e:
             if e.code == 304:
                 return 304, dict(e.headers), b""
-            if e.code < 500 or attempt == retries:
+            if (e.code < 500 and e.code != 429) or attempt == retries:
                 raise
-        except (urllib.error.URLError, TimeoutError):
+        except (urllib.error.URLError, TimeoutError, http.client.HTTPException, ConnectionError):
             if attempt == retries:
                 raise
         time.sleep(5 * attempt)
@@ -347,9 +349,170 @@ def staff_topics(stamp, new_posts):
     return len(retry)
 
 
+# ---- datamining watch ----------------------------------------------------------------------
+# The static namespace holds the whole Classic item table, so presence alone means nothing
+# (ticket "What does each Forever content phase change for Commodities?"). We watch what does:
+# Forever-range items (IDs >= 240,000) with their descriptions, every profession recipe, the
+# recipe outputs that still 404 (hidden until Blizzard publishes them), and the data build.
+
+STATIC_NS = "static-forever-us"
+API = "https://us.api.blizzard.com"
+FOREVER_ITEM_MIN = 240_000
+DM_THREADS = 8
+DM_DIR = "datamining"
+STRIP_KEYS = {"key", "_links", "media"}  # hrefs embed the build, so they'd show as changes
+
+
+def strip(obj):
+    if isinstance(obj, dict):
+        return {k: strip(v) for k, v in obj.items() if k not in STRIP_KEYS}
+    if isinstance(obj, list):
+        return [strip(v) for v in obj]
+    return obj
+
+
+def flatten(obj, prefix=""):
+    """{'a': {'b': 1}, 'c': [x, y]} -> {'a.b': 1, 'c.0': x, 'c.1': y}; leaves only."""
+    if isinstance(obj, dict) and obj:
+        out = {}
+        for k, v in obj.items():
+            out.update(flatten(v, f"{prefix}{k}."))
+        return out
+    if isinstance(obj, list) and obj:
+        out = {}
+        for i, v in enumerate(obj):
+            out.update(flatten(v, f"{prefix}{i}."))
+        return out
+    return {prefix[:-1]: obj}
+
+
+def diff_section(old, new):
+    """Diff two {id: record} maps. Changed records list only the leaf paths that changed."""
+    added = {k: new[k] for k in new.keys() - old.keys()}
+    removed = {k: old[k] for k in old.keys() - new.keys()}
+    changed = {}
+    for k in old.keys() & new.keys():
+        if old[k] == new[k]:
+            continue
+        a, b = flatten(old[k]), flatten(new[k])
+        changed[k] = {p: [a.get(p), b.get(p)] for p in sorted(a.keys() | b.keys()) if a.get(p) != b.get(p)}
+    return {"added": added, "removed": removed, "changed": changed}
+
+
+def diff_snapshots(old, new):
+    """None when nothing changed, else {build: [old, new], <section>: {added, removed, changed}}."""
+    out = {"build": [old.get("build"), new["build"]]}
+    any_change = old.get("build") != new["build"]
+    for sec in ("items", "recipes"):
+        d = diff_section(old.get(sec, {}), new[sec])
+        out[sec] = d
+        any_change |= any(d.values())
+    hidden_old, hidden_new = set(old.get("hidden_items", [])), set(new["hidden_items"])
+    out["hidden_items"] = {"now_published": sorted(hidden_old - hidden_new, key=int),
+                           "newly_hidden": sorted(hidden_new - hidden_old, key=int)}
+    any_change |= any(out["hidden_items"].values())
+    return out if any_change else None
+
+
+def static_get(path, auth):
+    """(status, headers, json or None). 404 is an answer here (hidden item), not an error."""
+    sep = "&" if "?" in path else "?"
+    try:
+        status, headers, body = request(f"{API}{path}{sep}namespace={STATIC_NS}&locale=en_US",
+                                        headers={"Authorization": auth})
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return 404, dict(e.headers), None
+        raise
+    return status, headers, json.loads(body)
+
+
+def fetch_all(paths, auth):
+    """Fetch many static paths in parallel; any non-404 failure raises (so no false 'removed')."""
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(DM_THREADS) as pool:
+        return dict(zip(paths, pool.map(lambda p: static_get(p, auth)[2], paths)))
+
+
+def datamining_snapshot(auth):
+    # Build number, from the namespace the API resolves "static-forever-us" to.
+    _, headers, index = static_get("/data/wow/profession/index", auth)
+    build = {k.lower(): v for k, v in headers.items()}.get("battlenet-namespace")
+
+    # Recipes: profession -> skill tiers -> categories -> recipe details.
+    profs = fetch_all([f"/data/wow/profession/{p['id']}" for p in index["professions"]], auth)
+    tiers = [(p["name"], t["id"], f"/data/wow/profession/{p['id']}/skill-tier/{t['id']}")
+             for p in profs.values() for t in p.get("skill_tiers", [])]
+    tier_data = fetch_all([path for *_, path in tiers], auth)
+    where = {}
+    for prof, _, path in tiers:
+        for cat in tier_data[path].get("categories", []):
+            for r in cat.get("recipes", []):
+                where[r["id"]] = (prof, tier_data[path].get("name"), cat.get("name"))
+    rdata = fetch_all([f"/data/wow/recipe/{rid}" for rid in sorted(where)], auth)
+    recipes = {}
+    for rid in sorted(where):
+        r = rdata[f"/data/wow/recipe/{rid}"]
+        if r is None:
+            continue
+        prof, tier, cat = where[rid]
+        recipes[str(rid)] = {"profession": prof, "tier": tier, "category": cat, **strip(r)}
+
+    # Items: everything the search finds from FOREVER_ITEM_MIN up (paged by id; pages cap at
+    # 1000), plus Forever-range recipe outputs, which the search misses while they're hidden.
+    ids, lo = set(), FOREVER_ITEM_MIN
+    while True:
+        _, _, page = static_get(f"/data/wow/search/item?id=[{lo},]&orderby=id&_pageSize=1000&_page=1", auth)
+        res = page.get("results", [])
+        ids |= {x["data"]["id"] for x in res}
+        if len(res) < 1000:
+            break
+        lo = res[-1]["data"]["id"] + 1
+    for r in recipes.values():
+        for side in ("crafted_item", "alliance_crafted_item", "horde_crafted_item"):
+            i = (r.get(side) or {}).get("id")
+            if i and i >= FOREVER_ITEM_MIN:
+                ids.add(i)
+    idata = fetch_all([f"/data/wow/item/{i}" for i in sorted(ids)], auth)
+    items, hidden = {}, []
+    for i in sorted(ids):
+        d = idata[f"/data/wow/item/{i}"]
+        if d is None:
+            hidden.append(str(i))
+        else:
+            items[str(i)] = strip(d)
+    return {"build": build, "items": items, "recipes": recipes, "hidden_items": hidden}
+
+
+def datamining():
+    stamp = utc_stamp()
+    new = datamining_snapshot(f"Bearer {token()}")
+    base = DATA / DM_DIR
+    cur = base / "current.json.gz"
+    summary = (f"build {new['build']}, {len(new['items'])} items >= {FOREVER_ITEM_MIN}, "
+               f"{len(new['recipes'])} recipes, {len(new['hidden_items'])} hidden outputs")
+    body = json.dumps(new, sort_keys=True).encode()
+    if not cur.exists():
+        write_gz(base / "baseline" / f"{stamp}.json.gz", body)
+        write_gz(cur, body)
+        log(f"datamining: baseline saved ({summary})")
+        return
+    d = diff_snapshots(json.loads(gzip.open(cur).read()), new)
+    if d is None:
+        log(f"datamining: no change ({summary})")
+        return
+    d["stamp"] = stamp
+    write_gz(base / "diffs" / f"{stamp}.json.gz", json.dumps(d, sort_keys=True).encode())
+    write_gz(cur, body)
+    counts = ", ".join(f"{s} +{len(d[s]['added'])}/-{len(d[s]['removed'])}/~{len(d[s]['changed'])}"
+                       for s in ("items", "recipes"))
+    log(f"datamining: diff saved ({counts}; now published {len(d['hidden_items']['now_published'])}; "
+        f"build {d['build'][0]} -> {d['build'][1]}; {summary})")
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
-    fn = {"snapshot": snapshot, "news": news, "daily": daily}.get(cmd)
+    fn = {"snapshot": snapshot, "news": news, "daily": daily, "datamining": datamining}.get(cmd)
     if fn is None:
         sys.exit(__doc__)
     try:

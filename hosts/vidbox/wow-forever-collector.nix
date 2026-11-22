@@ -12,6 +12,10 @@
 #   full text of each Forever staff topic with a new post and of the current
 #   hotfix thread, as a new timestamped copy whenever the text changed.
 # - wow-forever-daily: 12:00 UTC, saves TSM CSVs.
+# - wow-forever-datamining: 13:00 UTC, crawls the Blizzard static item/recipe data
+#   (items >= 240000, all profession recipes, hidden recipe outputs, data build;
+#   ~7.5k requests, ~2.5 min) and saves a diff to datamining/diffs/ only when
+#   something changed, so the 07:00 PT digest can report it.
 # - wow-forever-digest: hourly at :10, runs digest.py. It writes a news digest with
 #   `claude -p` (Claude subscription token) when one is due: daily at the first run
 #   after 07:00 Pacific, plus whenever the collector saved a new copy of the hotfix
@@ -114,6 +118,8 @@ in
     mkService "news" "WoW Forever: archive Wowhead RSS, Blizzard tracker and staff topics";
   systemd.services.wow-forever-daily =
     mkService "daily" "WoW Forever: archive TSM CSVs";
+  systemd.services.wow-forever-datamining =
+    mkService "datamining" "WoW Forever: diff the Forever item and recipe data";
 
   systemd.timers.wow-forever-snapshot = {
     wantedBy = [ "timers.target" ];
@@ -137,6 +143,15 @@ in
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnCalendar = "*-*-* 12:00:00 UTC";
+      Persistent = true;
+      RandomizedDelaySec = 600;
+    };
+  };
+
+  systemd.timers.wow-forever-datamining = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* 13:00:00 UTC";
       Persistent = true;
       RandomizedDelaySec = 600;
     };
