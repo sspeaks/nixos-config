@@ -21,9 +21,13 @@ import json
 import math
 from pathlib import Path
 
+import pipe_list
+
 ALLIANCE, BLACKWATER = 110, 116
 FEEDS = ("commodities", "auctions")  # commodities: unit_price per stack; auctions: buyout per listing
-SKIP_FRAC = 0.05  # Commodities: skip the cheapest 5% of listed units (lone low posts)
+# Commodities: skip the cheapest 5% of listed units (lone low posts). The add-on's
+# AuctionatorFill.lua does the same; both are tested on addon/test/skip-5pct-vectors.json.
+SKIP_FRAC = 0.05
 CUT = {ALLIANCE: 0.05, BLACKWATER: 0.15}
 # UNVERIFIED: the 24h deposit as a share of the vendor price, per unit. Ticket 10 of the edge
 # effort never confirmed the 12/24/48h rates (5/20/60%); 20% is the prototype simulator's guess.
@@ -116,15 +120,15 @@ def _gone(prev, cur):
     return out
 
 
-def _summarize(f, prev_f, feed, raw):
+def _summarize(snapshot, prev_snapshot, feed, raw):
     """{"prev", "hours", "prices": {item: [list price, units]}, "gone": {item: units sold}}
-    for snapshot f; raw(path) returns a snapshot's listings."""
-    cur = raw(f)
-    pair = prev_f is not None and _stamp(f) - _stamp(prev_f) <= MAX_PAIR_GAP
-    return {"prev": prev_f.name if prev_f else None,
-            "hours": (_stamp(f) - _stamp(prev_f)).total_seconds() / 3600 if pair else None,
-            "prices": {str(i): list(v) for i, v in _list_prices(cur, feed).items()},
-            "gone": {str(i): n for i, n in _gone(raw(prev_f), cur).items()} if pair else {}}
+    for one snapshot file; raw(path) returns a snapshot's listings."""
+    listings = raw(snapshot)
+    pair = prev_snapshot is not None and _stamp(snapshot) - _stamp(prev_snapshot) <= MAX_PAIR_GAP
+    return {"prev": prev_snapshot.name if prev_snapshot else None,
+            "hours": (_stamp(snapshot) - _stamp(prev_snapshot)).total_seconds() / 3600 if pair else None,
+            "prices": {str(i): list(v) for i, v in _list_prices(listings, feed).items()},
+            "gone": {str(i): n for i, n in _gone(raw(prev_snapshot), listings).items()} if pair else {}}
 
 
 def _summaries(archive, feed, house, cache_dir=None):
@@ -139,73 +143,82 @@ def _summaries(archive, feed, house, cache_dir=None):
             loaded[path] = _listings(path, feed)
         return loaded[path]
 
-    prev_f = None
-    for f in _snapshots(archive, feed, house):
-        cached = Path(cache_dir) / feed / f"house-{house}" / f"{f.name[:16]}.json.gz" if cache_dir else None
+    prev_snapshot = None
+    for snapshot in _snapshots(archive, feed, house):
+        cached = Path(cache_dir) / feed / f"house-{house}" / f"{snapshot.name[:16]}.json.gz" if cache_dir else None
         summary = None
         if cached and cached.exists():
             summary = json.loads(gzip.decompress(cached.read_bytes()))
-            if summary["prev"] != (prev_f.name if prev_f else None):
+            if summary["prev"] != (prev_snapshot.name if prev_snapshot else None):
                 summary = None  # a snapshot arrived late, in between: recompute
         if summary is None:
-            summary = _summarize(f, prev_f, feed, raw)
+            summary = _summarize(snapshot, prev_snapshot, feed, raw)
             if cached:
                 cached.parent.mkdir(parents=True, exist_ok=True)
                 tmp = cached.with_name(cached.name + ".part")
                 tmp.write_bytes(gzip.compress(json.dumps(summary).encode()))
                 tmp.replace(cached)
-        yield _stamp(f), summary
-        prev_f = f
+        yield _stamp(snapshot), summary
+        prev_snapshot = snapshot
+
+
+class Market:
+    """One Market's history for some items.
+
+    series: {item: [(time, list price, units)] oldest first}
+    pairs: [(time, hours, feed, {item: units sold})] for consecutive snapshots of one feed
+    feed: {item: feed}; newest: time of the newest snapshot or None
+    newest_by_feed: {feed: time of that feed's newest snapshot}"""
+
+    def __init__(self):
+        self.series, self.pairs, self.feed, self.newest, self.newest_by_feed = {}, [], {}, None, {}
+
+    def latest(self, item):
+        """(time, list price, units) if the item is listed in the newest snapshot of its feed,
+        else None (sold out: its last listing is stale)."""
+        s = self.series.get(item)
+        if s and s[-1][0] == self.newest_by_feed[self.feed[item]]:
+            return s[-1]
+        return None
+
+    def sold_per_day(self, item, end, days=SOLD_WINDOW_DAYS):
+        """Units per day leaving the bottom of the book over (end - days, end], or None
+        without a pair of consecutive snapshots in that window."""
+        feed = self.feed.get(item)
+        pairs = [(h, g) for t, h, f, g in self.pairs
+                 if f == feed and end - dt.timedelta(days=days) < t <= end]
+        hours = sum(h for h, _ in pairs)
+        return 24 * sum(g.get(item, 0) for _, g in pairs) / hours if hours else None
 
 
 def load_market(archive, house, items=None, cache_dir=None):
-    """One Market's history, for `items` (all items if None):
-    {"series": {item: [(time, list price, units)] oldest first},
-     "pairs": [(time, hours, feed, {item: units sold})] for consecutive snapshots of one feed,
-     "feed": {item: feed}, "newest": time of the newest snapshot or None,
-     "newest_by_feed": {feed: time of that feed's newest snapshot}}."""
-    m = {"series": {}, "pairs": [], "feed": {}, "newest": None, "newest_by_feed": {}}
+    """One Market's history for `items` (all items if None), as a Market."""
+    m = Market()
     want = None if items is None else {str(i) for i in items}
     for feed in FEEDS:
-        for t, sm in _summaries(archive, feed, house, cache_dir):
-            m["newest"] = max(t, m["newest"] or t)
-            m["newest_by_feed"][feed] = max(t, m["newest_by_feed"].get(feed, t))
-            if sm["hours"] is not None:
-                m["pairs"].append((t, sm["hours"], feed, {int(i): n for i, n in sm["gone"].items()
-                                                          if want is None or i in want}))
-            prices = sm["prices"] if want is None else {i: sm["prices"][i] for i in want & sm["prices"].keys()}
+        for t, summary in _summaries(archive, feed, house, cache_dir):
+            m.newest = max(t, m.newest or t)
+            m.newest_by_feed[feed] = max(t, m.newest_by_feed.get(feed, t))
+            if summary["hours"] is not None:
+                m.pairs.append((t, summary["hours"], feed, {int(i): n for i, n in summary["gone"].items()
+                                                            if want is None or i in want}))
+            prices = summary["prices"]
+            if want is not None:
+                prices = {i: prices[i] for i in want & prices.keys()}
             for item, (price, qty) in ((int(i), v) for i, v in prices.items()):
-                m["series"].setdefault(item, []).append((t, price, qty))
-                m["feed"][item] = feed
-    for s in m["series"].values():
+                m.series.setdefault(item, []).append((t, price, qty))
+                m.feed[item] = feed
+    for s in m.series.values():
         s.sort()
     return m
-
-
-def sold_per_day(market, item, end, days=SOLD_WINDOW_DAYS):
-    """Units per day leaving the bottom of the book over (end - days, end], or None without
-    a pair of consecutive snapshots in that window."""
-    feed = market["feed"].get(item)
-    pairs = [(h, g) for t, h, f, g in market["pairs"]
-             if f == feed and end - dt.timedelta(days=days) < t <= end]
-    hours = sum(h for h, _ in pairs)
-    return 24 * sum(g.get(item, 0) for _, g in pairs) / hours if hours else None
 
 
 # ---- Hold list ---------------------------------------------------------------------------
 
 def parse_hold_list(text):
     """`item_id | hold-until YYYY-MM-DD | reason` lines -> [(item id, date, reason)]."""
-    out = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = [p.strip() for p in line.split("|", 2)]
-        if len(parts) != 3:
-            raise ValueError(f"bad hold-list line: {line!r}")
-        out.append((int(parts[0]), dt.date.fromisoformat(parts[1]), parts[2]))
-    return out
+    return pipe_list.parse(text, "hold-list.txt", "item_id | hold-until YYYY-MM-DD | reason",
+                           lambda f: (int(f[0]), dt.date.fromisoformat(f[1]), f[2]))
 
 
 def load_hold_list():
@@ -214,8 +227,17 @@ def load_hold_list():
 
 # ---- per item ------------------------------------------------------------------------------
 
-def _iso(t):
-    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+ISO_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def iso(t):
+    """UTC datetime -> "2026-11-22T07:25:10Z", the one time format of the job's outputs."""
+    return t.strftime(ISO_FORMAT)
+
+
+def from_iso(text):
+    """"2026-11-22T07:25:10Z" -> UTC datetime."""
+    return dt.datetime.strptime(text, ISO_FORMAT).replace(tzinfo=dt.timezone.utc)
 
 
 def _price_at(series, t):
@@ -243,7 +265,7 @@ def _median(xs):
 
 
 def _points(series):
-    return [{"t": _iso(t), "price": p, "qty": q} for t, p, q in series]
+    return [{"t": iso(t), "price": p, "qty": q} for t, p, q in series]
 
 
 def money(c):
@@ -267,44 +289,42 @@ def _weekly_trend(series):
     return this / prev - 1 if this and prev else None
 
 
-def suggest(r, bag, series, hold, today):
+def suggest(row, bag, series, hold, today):
     """(Suggestion, reason) for one priced bag item. The first matching rule wins."""
     if bag.get("bound"):
         return "Keep", "soulbound"
     if bag.get("quest"):
         return "Keep", "quest item"
-    if r["list_price"] is None:
-        return "Keep", "no auction data"
+    if row["list_price"] is None:
+        return "Keep", "not listed on Alliance" if series else "no auction data"
     for item, until, why in hold:
-        if item == r["item_id"] and today <= until:
+        if item == row["item_id"] and today <= until:
             return "Hold", f"{why} (until {until.isoformat()})"
-    vendor, net, spd = r["vendor_price"], r["net"], r["sold_per_day"]
+    vendor, net, spd = row["vendor_price"], row["net"], row["sold_per_day"]
     if vendor and vendor >= net:
-        return "Vendor", f"vendor {money(vendor)} vs {money(net)} net on AH"
+        return "Vendor", f"vendor {money(vendor)} vs {money(net)} net on Alliance"
     if (vendor and spd is not None and spd < SLOW_SELLER_PER_DAY
             and vendor >= SLOW_SELLER_VENDOR_SHARE * net):
         return "Vendor", f"slow seller ({spd:.1f}/day); vendor {money(vendor)} vs {money(net)} net"
     trend = _weekly_trend(series)
-    below = 1 - r["list_price"] / r["median_7d"]
+    below = 1 - row["list_price"] / row["median_7d"]
     if (below >= DIP and trend is not None and trend >= -DOWNTREND
             and series[-1][0] - series[0][0] >= DIP_HISTORY):
         return "Hold", f"{round(below * 100)}% below 7-day median"
     if trend is not None and trend < -DOWNTREND:
         return "Sell", f"falling {MINUS}{abs(round(trend * 100))}%/week"
-    return "Sell", f"AH net {money(net)} vs vendor {money(vendor)}"
+    return "Sell", f"Alliance net {money(net)} vs vendor {money(vendor)}"
 
 
-def _bw_badge(r, alliance, bw, bw_market, vendor):
-    """"BW +N%" when the item is listed in Blackwater's latest snapshot with at least
-    BW_MIN_VOLUME of Alliance's latest listed units, and Blackwater's net beats Alliance's
-    by at least BW_BADGE_MIN; else None."""
-    if not bw or r["net"] <= 0:
+def _bw_badge(net, alliance_now, bw_now, vendor):
+    """"BW +N%" when the item is listed in both Markets' latest snapshots, Blackwater lists at
+    least BW_MIN_VOLUME of Alliance's units, and Blackwater's net beats Alliance's by at least
+    BW_BADGE_MIN; else None. alliance_now, bw_now: Market.latest() points or None."""
+    if not alliance_now or not bw_now or net <= 0:
         return None
-    if bw[-1][0] != bw_market["newest_by_feed"][bw_market["feed"][r["item_id"]]]:
-        return None  # sold out on Blackwater: its last asks are stale
-    if bw[-1][2] < BW_MIN_VOLUME * alliance[-1][2]:
+    if bw_now[2] < BW_MIN_VOLUME * alliance_now[2]:
         return None
-    gain = net_value(bw[-1][1], vendor, BLACKWATER) / r["net"] - 1
+    gain = net_value(bw_now[1], vendor, BLACKWATER) / net - 1
     return f"BW +{math.floor(gain * 100)}%" if gain >= BW_BADGE_MIN else None
 
 
@@ -312,33 +332,37 @@ def price_bags(bags, archive, hold=None, today=None, cache_dir=None):
     """Price each bag item on the Alliance Market and give it a Suggestion (shapes in the
     module docstring). hold: [(item id, date, reason)], default collector/hold-list.txt;
     today: date for the Hold list, default today in UTC; cache_dir: optional directory for
-    per-snapshot summaries, so repeated runs parse only new snapshots."""
+    per-snapshot summaries, so repeated runs parse only new snapshots.
+
+    The list price is the item's listing in the newest Alliance snapshot of its feed. An item
+    missing from it has no current price (Keep, "not listed on Alliance") but keeps its history."""
     hold = load_hold_list() if hold is None else hold
     today = today or dt.datetime.now(dt.timezone.utc).date()
-    ids = {b["item_id"] for b in bags}
-    market = load_market(archive, ALLIANCE, ids, cache_dir)
-    alliance = market["series"]
-    bw_market = load_market(archive, BLACKWATER, ids, cache_dir)
-    blackwater = bw_market["series"]
-    newest = market["newest"]
-    items = []
-    for b in bags:
-        i, vendor = b["item_id"], b.get("vendor_price") or 0
-        s = None if b.get("bound") or b.get("quest") else alliance.get(i)
-        r = {"item_id": i, "count": b.get("count", 1), "vendor_price": vendor, "list_price": None,
-             "net": None, "total_net": None, "change_24h": None, "change_7d": None,
-             "low_7d": None, "median_7d": None, "high_7d": None, "sold_per_day": None, "bw_badge": None,
-             "series": {"alliance": _points(s or []), "blackwater": _points(blackwater.get(i, []))}}
-        if s:
-            r["list_price"] = s[-1][1]
-            r["net"] = net_value(r["list_price"], vendor)
-            r["total_net"] = r["net"] * r["count"]
-            r["change_24h"] = _change(s, dt.timedelta(days=1))
-            r["change_7d"] = _change(s, dt.timedelta(days=7))
-            week = _window(s, s[-1][0], 7)
-            r["low_7d"], r["median_7d"], r["high_7d"] = min(week), _median(week), max(week)
-            r["sold_per_day"] = sold_per_day(market, i, s[-1][0])
-            r["bw_badge"] = _bw_badge(r, s, blackwater.get(i), bw_market, vendor)
-        r["suggestion"], r["reason"] = suggest(r, b, s, hold, today)
-        items.append(r)
-    return {"prices_as_of": _iso(newest) if newest else None, "items": items}
+    ids = {bag["item_id"] for bag in bags}
+    alliance = load_market(archive, ALLIANCE, ids, cache_dir)
+    blackwater = load_market(archive, BLACKWATER, ids, cache_dir)
+    rows = []
+    for bag in bags:
+        item_id, vendor = bag["item_id"], bag.get("vendor_price") or 0
+        tradable = not (bag.get("bound") or bag.get("quest"))
+        history = alliance.series.get(item_id, []) if tradable else []
+        now = alliance.latest(item_id) if tradable else None
+        row = {"item_id": item_id, "count": bag.get("count", 1), "vendor_price": vendor, "list_price": None,
+               "net": None, "total_net": None, "change_24h": None, "change_7d": None,
+               "low_7d": None, "median_7d": None, "high_7d": None, "sold_per_day": None, "bw_badge": None,
+               "series": {"alliance": _points(history),
+                          "blackwater": _points(blackwater.series.get(item_id, []))}}
+        if now:
+            end = now[0]
+            row["list_price"] = now[1]
+            row["net"] = net_value(row["list_price"], vendor)
+            row["total_net"] = row["net"] * row["count"]
+            row["change_24h"] = _change(history, dt.timedelta(days=1))
+            row["change_7d"] = _change(history, dt.timedelta(days=7))
+            week = _window(history, end, 7)
+            row["low_7d"], row["median_7d"], row["high_7d"] = min(week), _median(week), max(week)
+            row["sold_per_day"] = alliance.sold_per_day(item_id, end)
+            row["bw_badge"] = _bw_badge(row["net"], now, blackwater.latest(item_id), vendor)
+        row["suggestion"], row["reason"] = suggest(row, bag, history, hold, today)
+        rows.append(row)
+    return {"prices_as_of": iso(alliance.newest) if alliance.newest else None, "items": rows}

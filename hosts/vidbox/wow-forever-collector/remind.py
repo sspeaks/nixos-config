@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import digest  # DATA, SECRETS-parsing, push, PT, log helpers
+import pipe_list
 
 FILE = Path(__file__).with_name("reminders.txt")
 STATE = digest.DATA / "remind-state.json"
@@ -21,16 +22,9 @@ STALE_DAYS = 2
 
 
 def parse(text):
-    out = []
-    for n, line in enumerate(text.splitlines(), 1):
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = [p.strip() for p in line.split("|", 2)]
-        if len(parts) != 3:
-            raise ValueError(f"reminders.txt line {n}: want 'date | title | body'")
-        out.append((dt.date.fromisoformat(parts[0]), parts[1], parts[2]))
-    return out
+    """`date | title | body` lines -> [(date, title, body)]."""
+    return pipe_list.parse(text, "reminders.txt", "date | title | body",
+                           lambda f: (dt.date.fromisoformat(f[0]), f[1], f[2]))
 
 
 def key(r):

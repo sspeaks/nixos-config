@@ -52,10 +52,11 @@ let
     exec ${pkgs.python3}/bin/python3 ${./wow-forever-collector}/dashboard.py "$@"
   '';
 
-  # wowpc's WSL sshd host key, pinned (StrictHostKeyChecking=yes).
-  wowpc = "sspeaks@100.102.228.117";
+  # wowpc's tailnet IP, and its WSL sshd host key, pinned (StrictHostKeyChecking=yes).
+  wowpcIp = "100.102.228.117";
+  wowpc = "sspeaks@${wowpcIp}";
   wowpcKnownHosts = pkgs.writeText "wowpc-known-hosts" ''
-    100.102.228.117 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHX6Sop6RfKiKKxHiqk86+MVEEy6mQmCQpqtPh0u68cH
+    ${wowpcIp} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHX6Sop6RfKiKKxHiqk86+MVEEy6mQmCQpqtPh0u68cH
   '';
   inventorySite = "/var/lib/private/wow-forever/inventory/site";
 

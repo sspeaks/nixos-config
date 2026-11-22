@@ -70,8 +70,9 @@ def print_bags(db, only=None):
     for name, char in sorted(db.get("bags", {}).items()):
         if only and name != only: continue
         slots = char.get("slots") or []
-        at = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(char["at"]))
-        print(f"{name}: {len(slots)} slots, captured {at}")
+        when = lambda t: time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(t))
+        saved = f", saved {when(char['savedAt'])}" if char.get("savedAt") else ""
+        print(f"{name}: {len(slots)} slots, captured {when(char['at'])}{saved}")
         for s in slots:
             m = re.search(r"\|h\[(.*?)\]\|h", s.get("link") or "")
             item = f"{m.group(1) if m else '?'} (item {s.get('itemId')})"

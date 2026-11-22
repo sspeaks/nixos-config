@@ -106,27 +106,29 @@ def _sort_key(r):
     return (r["total_net"] is None, -(r["total_net"] or 0), -(r["vendor_price"] * r["count"]), r["name"])
 
 
+def _utc(secs):
+    return dt.datetime.fromtimestamp(secs, dt.timezone.utc) if secs else None
+
+
 def inventory(sv_text, archive, hold=None, today=None, cache_dir=None):
     """Price every character's bags. Returns {"prices_as_of", "saved_at", "characters": [
-    {"name", "inventory_as_of", "total_net", "rows": [priced item + name, color, bound, quest]}]},
-    characters by name, rows by total net value (unpriced last)."""
+    {"name", "inventory_as_of", "saved_at", "total_net", "rows": [priced item + name, color,
+    bound, quest]}]}, characters by name, rows by total net value (unpriced last). A character's
+    saved_at is its last save (logout or /reload); None in saves from before the add-on
+    recorded it."""
     db = parse(sv_text).get("ForeverScribeDB") or {}
-    chars = [(c.get("name") or key, c.get("at"), _rows(c.get("slots")))
+    chars = [(c.get("name") or key, c, _rows(c.get("slots")))
              for key, c in sorted((db.get("bags") or {}).items())]
     entries = [r for _, _, rows in chars for r in rows]
     priced = pricing.price_bags(entries, archive, hold=hold, today=today, cache_dir=cache_dir)
     it = iter(priced["items"])
     out = []
-    for name, at, rows in chars:
+    for name, char, rows in chars:
         rows = [{**r, **next(it)} for r in rows]
         rows.sort(key=_sort_key)
-        out.append({"name": name,
-                    "inventory_as_of": dt.datetime.fromtimestamp(at, dt.timezone.utc) if at else None,
+        out.append({"name": name, "inventory_as_of": _utc(char.get("at")), "saved_at": _utc(char.get("savedAt")),
                     "total_net": sum(r["total_net"] or 0 for r in rows), "rows": rows})
-    saved = db.get("savedAt")
-    return {"prices_as_of": priced["prices_as_of"],
-            "saved_at": dt.datetime.fromtimestamp(saved, dt.timezone.utc) if saved else None,
-            "characters": out}
+    return {"prices_as_of": priced["prices_as_of"], "saved_at": _utc(db.get("savedAt")), "characters": out}
 
 
 # ---- The site -------------------------------------------------------------------------------
@@ -137,7 +139,7 @@ SPARK_W, SPARK_H = 96, 24
 
 
 def _ts(t):
-    return t.strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(t, dt.datetime) else t
+    return pricing.iso(t) if isinstance(t, dt.datetime) else t
 
 
 def _time(t):
@@ -148,10 +150,6 @@ def _time(t):
     return f'<time datetime="{iso}">{iso[:16].replace("T", " ")} UTC</time>'
 
 
-def _money(c):
-    return "" if c is None else pricing.money(c)
-
-
 def _pct(x):
     if x is None:
         return '<span class="muted">–</span>'
@@ -160,8 +158,7 @@ def _pct(x):
 
 
 def _epoch_min(iso):
-    t = dt.datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
-    return int(t.timestamp() // 60)
+    return int(pricing.from_iso(iso).timestamp() // 60)
 
 
 def _spark(points):
@@ -183,7 +180,7 @@ def _spark(points):
     line = " ".join("%.1f,%.1f" % xy(t, p) for t, p in pts)
     ex, ey = xy(*pts[-1])
     return (f'<svg class="spark" width="{SPARK_W}" height="{SPARK_H}" viewBox="0 0 {SPARK_W} {SPARK_H}" '
-            f'role="img" aria-label="7-day list price, {_money(lo)} to {_money(hi)}">'
+            f'role="img" aria-label="7-day list price, {pricing.money(lo)} to {pricing.money(hi)}">'
             f'<polyline points="{line}"/><circle cx="{ex:.1f}" cy="{ey:.1f}" r="3"/></svg>')
 
 
@@ -232,7 +229,7 @@ def render_index(inv):
         return _page("Inventory", body, 0)
     rows = "".join(
         f'<tr><th scope="row"><a href="{e(c["name"])}/">{e(c["name"])}</a></th>'
-        f'<td>{_time(c["inventory_as_of"])}</td><td class="num">{_money(c["total_net"])}</td></tr>'
+        f'<td>{_time(c["saved_at"] or c["inventory_as_of"])}</td><td class="num">{pricing.money(c["total_net"])}</td></tr>'
         for c in inv["characters"])
     body = f"""<h1>Inventory</h1>
 <p class="meta">Prices as of {_time(inv["prices_as_of"])} · Alliance Market</p>
@@ -248,9 +245,9 @@ def _row(key, r):
     e = html.escape
     quality = f' style="--q:{r["color"]}"' if r.get("color") else ""
     if r["list_price"] is not None:
-        price = _money(r["list_price"])
+        price = pricing.money(r["list_price"])
     elif r["vendor_price"]:
-        price = f'<span class="muted">vendor {_money(r["vendor_price"])}</span>'
+        price = f'<span class="muted">vendor {pricing.money(r["vendor_price"])}</span>'
     else:
         price = ""
     bw = f'<span class="badge">{e(r["bw_badge"])}</span>' if r["bw_badge"] else ""
@@ -261,7 +258,7 @@ def _row(key, r):
             f'<td><span class="sugg sugg-{r["suggestion"].lower()}">{r["suggestion"]}</span> '
             f'<span class="reason">{e(r["reason"])}</span></td>'
             f'<td class="num">{price}</td>'
-            f'<td class="num">{_money(r["total_net"])}</td>'
+            f'<td class="num">{"" if r["total_net"] is None else pricing.money(r["total_net"])}</td>'
             f'<td class="num">{_pct(r["change_24h"])}</td>'
             f'<td class="num">{_pct(r["change_7d"])}</td>'
             f'<td class="sparkcell">{_spark(r["series"]["alliance"])}</td>'
@@ -281,7 +278,7 @@ def render_character(c, prices_as_of):
 <h1>{html.escape(c["name"])}</h1>
 <p class="meta">Inventory as of {_time(c["inventory_as_of"])} · Prices as of {_time(prices_as_of)}</p>
 <div class="tile"><span class="label">Net value of bags</span>
-<span class="value">{_money(c["total_net"])}</span></div>
+<span class="value">{pricing.money(c["total_net"])}</span></div>
 {table}
 <p class="foot">List price: Alliance, after skipping the cheapest 5% of listed units for Commodities.
 Net value: after the 5% cut and a 24h deposit (rate unverified). Click an item for its price history.
@@ -329,7 +326,7 @@ def _lua_val(v):
 
 
 def _epoch(iso):
-    return int(dt.datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp())
+    return int(pricing.from_iso(iso).timestamp())
 
 
 def push(text, ssh):
@@ -402,11 +399,19 @@ def _load_state(path):
         return {}
 
 
-def run(data, ssh, hold=None, today=None):
+RETRY_FAILED = 3600  # seconds before a failed run with unchanged inputs is tried again in full
+
+
+def run(data, ssh, hold=None, today=None, now=None):
     """One timer run (every minute). Asks the PC for the save's modification time, and does the
     full run (pull, price, write the site, push Prices.lua) only if the save changed since the
     last pull or a price snapshot arrived since the last build or push. Returns the exit code:
-    0, or 1 if a call to the PC failed with the PC on."""
+    0, or 1 if a call to the PC failed with the PC on.
+
+    A failed run is recorded with its inputs (save time, newest snapshot). While they stay the
+    same, later runs skip the full run for RETRY_FAILED seconds and exit 1 straight away, so the
+    unit stays failed (and alerting) without repricing every minute. now: unix secs, for tests."""
+    now = time.time() if now is None else now
     data = Path(data)
     inv_dir = data / "inventory"
     lua = inv_dir / "ForeverScribe.lua"
@@ -421,6 +426,13 @@ def run(data, ssh, hold=None, today=None):
             failed = e
             print(f"check FAILED: {e}", file=sys.stderr)
     online = isinstance(mtime, int)
+    inputs = {"sv_mtime": mtime if online else None, "snapshot": snapshot}
+    last_fail = state.get("failed")
+    if (ssh and mtime != "offline" and last_fail and last_fail["inputs"] == inputs
+            and now - last_fail["at"] < RETRY_FAILED):
+        print(f"still failing, nothing changed since the attempt at {pricing.iso(_utc(last_fail['at']))}: "
+              f"{last_fail['error']}", file=sys.stderr)
+        return 1
     new_save = online and mtime != state.get("sv_mtime")
     if (ssh and not failed and not new_save and snapshot == state.get("built")
             and not (online and snapshot != state.get("pushed")) and (inv_dir / "site" / "index.html").exists()):
@@ -453,6 +465,10 @@ def run(data, ssh, hold=None, today=None):
     for c in (inv or {}).get("characters", []):
         print(f"{c['name']}: {len(c['rows'])} items, net {pricing.money(c['total_net'])}, "
               f"bags as of {_ts(c['inventory_as_of'])}")
+    if failed:
+        state["failed"] = {"at": now, "inputs": inputs, "error": str(failed)[-500:]}
+    else:
+        state.pop("failed", None)
     if ssh:
         _write(state_file, json.dumps(state))
     return 1 if failed else 0
