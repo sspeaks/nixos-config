@@ -21,6 +21,8 @@
 #   after 07:00 Pacific, plus whenever the collector saved a new copy of the hotfix
 #   thread. Digests go to digests/ in the archive; a short summary is pushed to the
 #   player's ntfy.sh topic.
+# - wow-forever-alert@<job>: runs when any job above fails and pushes
+#   "<job> FAILED" to the same ntfy topic.
 #
 # Data: /var/lib/wow-forever (raw gzipped responses, collector.log, state.json).
 # Every missed hour is history lost for good, so it is also in restic-offsite.
@@ -36,10 +38,21 @@ let
     exec ${pkgs.python3}/bin/python3 ${./wow-forever-collector}/digest.py "$@"
   '';
 
+  # A failed run of any job pushes an alert to the digest's ntfy topic (NTFY_TOPIC in the
+  # digest secret), so a broken job shows up within the hour, not as a gap found later.
+  alert = pkgs.writeShellScript "wow-forever-alert" ''
+    topic=$(${pkgs.gnugrep}/bin/grep '^NTFY_TOPIC=' "$CREDENTIALS_DIRECTORY/digest" | ${pkgs.coreutils}/bin/cut -d= -f2-)
+    exec ${pkgs.curl}/bin/curl -fsS -m 30 -H "Title: $1 FAILED" -H "Tags: warning" \
+      -d "$1 failed on vidbox at $(${pkgs.coreutils}/bin/date -u +%FT%TZ). See: journalctl -u $1" \
+      "https://ntfy.sh/$topic"
+  '';
+  onFailure = [ "wow-forever-alert@%N.service" ];
+
   mkService = mode: description: {
     inherit description;
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
+    unitConfig.OnFailure = onFailure;
     environment.WOWF_DATA_DIR = "/var/lib/wow-forever";
     serviceConfig = {
       Type = "oneshot";
@@ -74,10 +87,28 @@ in
     mode = "0400";
   };
 
+  systemd.services."wow-forever-alert@" = {
+    description = "WoW Forever: push a failure alert for %i";
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${alert} %i";
+      DynamicUser = true;
+      LoadCredential = "digest:${config.sops.secrets.wow-forever-digest-env.path}";
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      RestrictAddressFamilies = [ "AF_INET" "AF_INET6" ];
+    };
+  };
+
   systemd.services.wow-forever-digest = {
     description = "WoW Forever: write the news digest with Claude when one is due";
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
+    unitConfig.OnFailure = onFailure;
     environment = {
       WOWF_DATA_DIR = "/var/lib/wow-forever";
       WOWF_CLAUDE = "${pkgs.claude-code}/bin/claude";

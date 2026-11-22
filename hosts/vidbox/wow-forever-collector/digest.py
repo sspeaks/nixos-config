@@ -11,6 +11,8 @@ Usage:
   digest.py            # run if due
   digest.py --force    # run now as "manual"
   digest.py --inputs   # print the inputs file for the default window and exit (no Claude)
+  digest.py --try F    # run the real prompt on a saved inputs file F and print the digest
+                       # (no state, no save, no push); uses claude's own login
 
 Env / files:
   WOWF_DATA_DIR    archive root (default ~/wow-forever-data)
@@ -338,8 +340,9 @@ def build_inputs(since, until, reason):
 # ---- run -----------------------------------------------------------------------------------
 
 
-def ask_claude(inputs, token):
-    env = {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": token}
+def ask_claude(inputs, token=None):
+    """token=None uses whatever login the claude binary already has (for --try on the Mac)."""
+    env = {**os.environ, **({"CLAUDE_CODE_OAUTH_TOKEN": token} if token else {})}
     r = subprocess.run(
         [CLAUDE, "-p", "--model", "opus", "--tools", "", "--no-session-persistence",
          "--system-prompt-file", str(PROMPT),
@@ -404,6 +407,9 @@ def run(reason, state):
 
 def main():
     state = load_state()
+    if "--try" in sys.argv:
+        print(ask_claude(Path(sys.argv[sys.argv.index("--try") + 1]).read_text()))
+        return
     if "--inputs" in sys.argv:
         t = now()
         print(build_inputs(t - DEFAULT_WINDOW, t, "preview"))
