@@ -7,7 +7,8 @@ separate step. Stdlib only.
 Usage:
   collect.py snapshot   # Blizzard commodities + non-commodity auctions for each Market in
                         # HOUSES; skips unchanged ones
-  collect.py news       # Wowhead Forever RSS + Blizzard staff-post tracker (run hourly)
+  collect.py news       # Wowhead Forever RSS + Blizzard staff-post tracker + full text of
+                        # changed Forever staff topics (run hourly)
   collect.py daily      # TSM CSVs
 
 Env / files:
@@ -24,6 +25,7 @@ import hashlib
 import gzip
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -60,6 +62,14 @@ TSM_URLS = {
 TRACKER_URL = "https://us.forums.blizzard.com/en/wow/groups/blizzard-tracker/posts.json"
 WOWHEAD_RSS_URL = "https://www.wowhead.com/forever/news/rss/all"
 TRACKER_BACKFILL_SINCE = "2026-09-01"  # first run pages back to just before the BlizzCon announcement
+# Full topic text: the tracker's excerpts stop at ~300 characters. Discourse serves a
+# topic's raw Markdown here, paged by ?page=N (100+ posts per page; an empty page ends it).
+TOPIC_RAW_URL = "https://us.forums.blizzard.com/en/wow/raw/{}"
+# Tracker categories that are Forever-only (seen in the tracker, 2026-11-22). Posts in other
+# categories (e.g. 171, the mixed news feed) count only if the topic title says "Forever".
+FOREVER_CATEGORIES = {347, 352}
+TOPICS_BACKFILL_SINCE = "2026-11-04"  # first run fetches Forever topics already archived since launch
+TOPIC_PAGE_POSTS = 100
 USER_AGENT = "wowf-price-archive/0.1 (personal research)"
 
 # Fallbacks touch Path.home() only when needed: the systemd DynamicUser has no home.
@@ -211,11 +221,17 @@ def news():
     except Exception as e:
         failures += 1
         log(f"news: wowhead rss FAILED: {e!r}")
+    new_posts = []
     try:
-        tracker(stamp)
+        new_posts = tracker(stamp)
     except Exception as e:
         failures += 1
         log(f"news: blizzard tracker FAILED: {e!r}")
+    try:
+        failures += staff_topics(stamp, new_posts)
+    except Exception as e:
+        failures += 1
+        log(f"news: staff topics FAILED: {e!r}")
     if failures:
         sys.exit(1)
 
@@ -252,10 +268,83 @@ def tracker(stamp):
         time.sleep(1)
     if newest == seen_max:
         log(f"news: blizzard tracker has no new posts (max post id {newest})")
-        return
+        return []
     write_gz(DATA / "blizzard-tracker" / f"{stamp}.json.gz", json.dumps(pages).encode())
     update_state(tracker_max_post_id=newest)
     log(f"news: blizzard tracker saved ({len(pages)} pages, max post id {newest})")
+    return [p for page in pages for p in page["posts"] if p["id"] > seen_max]
+
+
+def is_forever(post):
+    return int(post.get("category_id") or 0) in FOREVER_CATEGORIES or "forever" in post["topic_title"].lower()
+
+
+def is_hotfix_thread(post):
+    return int(post.get("category_id") or 0) in FOREVER_CATEGORIES and "hotfix" in post["topic_title"].lower()
+
+
+def archived_posts(since):
+    posts = {}
+    for f in sorted((DATA / "blizzard-tracker").glob("*.json.gz")):
+        for page in json.loads(gzip.open(f).read()):
+            for p in page.get("posts", []):
+                if p["created_at"][:10] >= since:
+                    posts[p["id"]] = p
+    return list(posts.values())
+
+
+def fetch_topic(topic_id):
+    parts, page = [], 1
+    while True:
+        _, _, body = request(TOPIC_RAW_URL.format(topic_id) + (f"?page={page}" if page > 1 else ""))
+        if not body.strip():
+            break
+        parts.append(body)
+        n_posts = len(re.findall(rb"^.+ \| \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC \| #\d+$", body, re.M))
+        if n_posts < TOPIC_PAGE_POSTS:
+            break
+        page += 1
+        time.sleep(2)
+    return b"\n".join(parts)
+
+
+def staff_topics(stamp, new_posts):
+    """Save the full text of each Forever staff topic with a new post, plus the current hotfix
+    thread every hour (its first post is edited in place, which the tracker doesn't show).
+    A new timestamped copy is written only when the text changed. Returns the failure count."""
+    state = load_state()
+    hashes = dict(state.get("topic_sha256", {}))
+    hotfix = state.get("hotfix_topic_id")
+    if "topic_sha256" not in state:  # first run: backfill topics the archive already knows
+        new_posts = archived_posts(TOPICS_BACKFILL_SINCE) + new_posts
+    wanted = dict(state.get("topic_retry", {}))  # topics whose fetch failed last time
+    for p in sorted(new_posts, key=lambda p: p["id"]):
+        if is_forever(p):
+            wanted[str(p["topic_id"])] = p["topic_title"]
+        if is_hotfix_thread(p):
+            hotfix = str(p["topic_id"])
+    if hotfix:
+        wanted.setdefault(hotfix, "current hotfix thread")
+    retry = {}
+    for i, (tid, title) in enumerate(wanted.items()):
+        if i:
+            time.sleep(2)  # the forum rate-limits quickly
+        try:
+            body = fetch_topic(tid)
+        except Exception as e:
+            retry[str(tid)] = title
+            log(f"news: staff topic {tid} ({title}) FAILED: {e!r}")
+            continue
+        digest = hashlib.sha256(body).hexdigest()
+        if digest == hashes.get(str(tid)):
+            log(f"news: staff topic {tid} unchanged")
+            continue
+        path = DATA / "blizzard-topics" / str(tid) / f"{stamp}.md.gz"
+        write_gz(path, body)
+        hashes[str(tid)] = digest
+        log(f"news: saved {path.relative_to(DATA)} ({title}, {len(body)} bytes)")
+    update_state(topic_sha256=hashes, hotfix_topic_id=hotfix, topic_retry=retry)
+    return len(retry)
 
 
 if __name__ == "__main__":

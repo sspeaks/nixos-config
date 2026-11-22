@@ -8,7 +8,9 @@
 #   for each archived Market (US PvP Alliance 110, Blackwater 116) when its
 #   Last-Modified changes (~hourly). ~36 MB/day gzipped for the non-commodities.
 # - wow-forever-news: hourly, saves Wowhead Forever RSS and the Blizzard
-#   staff-post tracker when they change (Wowhead keeps only ~5 days).
+#   staff-post tracker when they change (Wowhead keeps only ~5 days), plus the
+#   full text of each Forever staff topic with a new post and of the current
+#   hotfix thread, as a new timestamped copy whenever the text changed.
 # - wow-forever-daily: 12:00 UTC, saves TSM CSVs.
 #
 # Data: /var/lib/wow-forever (raw gzipped responses, collector.log, state.json).
@@ -53,7 +55,7 @@ in
   systemd.services.wow-forever-snapshot =
     mkService "snapshot" "WoW Forever: archive commodities and auctions snapshots";
   systemd.services.wow-forever-news =
-    mkService "news" "WoW Forever: archive Wowhead RSS and Blizzard tracker";
+    mkService "news" "WoW Forever: archive Wowhead RSS, Blizzard tracker and staff topics";
   systemd.services.wow-forever-daily =
     mkService "daily" "WoW Forever: archive TSM CSVs";
 
