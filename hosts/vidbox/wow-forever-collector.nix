@@ -21,6 +21,8 @@
 #   after 07:00 Pacific, plus whenever the collector saved a new copy of the hotfix
 #   thread. Digests go to digests/ in the archive; a short summary is pushed to the
 #   player's ntfy.sh topic.
+# - wow-forever-remind: 08:00 Pacific daily, runs remind.py: pushes each dated reminder
+#   in reminders.txt (Dec 9 buys, deadlines, Wayfinder tickets opening) once, on its date.
 # - wow-forever-alert@<job>: runs when any job above fails and pushes
 #   "<job> FAILED" to the same ntfy topic.
 #
@@ -36,6 +38,10 @@ let
   # The whole directory, so digest.py finds digest_prompt.md beside it.
   digest = pkgs.writeShellScript "wow-forever-digest" ''
     exec ${pkgs.python3}/bin/python3 ${./wow-forever-collector}/digest.py "$@"
+  '';
+
+  remind = pkgs.writeShellScript "wow-forever-remind" ''
+    exec ${pkgs.python3}/bin/python3 ${./wow-forever-collector}/remind.py "$@"
   '';
 
   # A failed run of any job pushes an alert to the digest's ntfy topic (NTFY_TOPIC in the
@@ -140,6 +146,38 @@ in
       OnCalendar = "*:10";
       Persistent = true;
       RandomizedDelaySec = 60;
+    };
+  };
+
+  systemd.services.wow-forever-remind = {
+    description = "WoW Forever: push today's dated reminders";
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ];
+    unitConfig.OnFailure = onFailure;
+    environment.WOWF_DATA_DIR = "/var/lib/wow-forever";
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${remind}";
+      DynamicUser = true;
+      User = "wow-forever";
+      StateDirectory = "wow-forever";
+      StateDirectoryMode = "0750";
+      LoadCredential = "digest:${config.sops.secrets.wow-forever-digest-env.path}";
+      TimeoutStartSec = "2min";
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      PrivateDevices = true;
+      RestrictAddressFamilies = [ "AF_INET" "AF_INET6" ];
+    };
+  };
+
+  systemd.timers.wow-forever-remind = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* 08:00:00 America/Los_Angeles";
+      Persistent = true;
     };
   };
 
