@@ -4,8 +4,9 @@
 # vendored here as ./wow-forever-collector/collect.py).
 #
 # - wow-forever-snapshot: every 15 min, saves the Blizzard commodities snapshot
+#   and the full non-commodity auctions snapshot (gear, recipes; no item filter)
 #   for each archived Market (US PvP Alliance 110, Blackwater 116) when its
-#   Last-Modified changes (~hourly).
+#   Last-Modified changes (~hourly). ~36 MB/day gzipped for the non-commodities.
 # - wow-forever-news: hourly, saves Wowhead Forever RSS and the Blizzard
 #   staff-post tracker when they change (Wowhead keeps only ~5 days).
 # - wow-forever-daily: 12:00 UTC, saves TSM CSVs.
@@ -50,7 +51,7 @@ in
   };
 
   systemd.services.wow-forever-snapshot =
-    mkService "snapshot" "WoW Forever: archive commodities snapshot";
+    mkService "snapshot" "WoW Forever: archive commodities and auctions snapshots";
   systemd.services.wow-forever-news =
     mkService "news" "WoW Forever: archive Wowhead RSS and Blizzard tracker";
   systemd.services.wow-forever-daily =

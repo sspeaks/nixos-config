@@ -5,7 +5,8 @@ Stores raw responses only (gzipped, timestamped). Cleaning into a dataset is a
 separate step. Stdlib only.
 
 Usage:
-  collect.py snapshot   # Blizzard commodities for each Market in HOUSES; skips unchanged ones
+  collect.py snapshot   # Blizzard commodities + non-commodity auctions for each Market in
+                        # HOUSES; skips unchanged ones
   collect.py news       # Wowhead Forever RSS + Blizzard staff-post tracker (run hourly)
   collect.py daily      # TSM CSVs
 
@@ -37,9 +38,17 @@ HOUSES = {
 NAMESPACE = "dynamic-forever-us"
 
 
-def commodities_url(house):
+# Feeds archived per house. "auctions" is every non-commodity listing (gear, recipes, ...),
+# archived in full (no watchlist) so items found profitable later already have history.
+FEEDS = {
+    "commodities": "/commodities",
+    "auctions": "",
+}
+
+
+def feed_url(house, feed):
     return (
-        f"https://us.api.blizzard.com/data/wow/ruleset/1/auctions/{house}/commodities"
+        f"https://us.api.blizzard.com/data/wow/ruleset/1/auctions/{house}{FEEDS[feed]}"
         f"?namespace={NAMESPACE}&locale=en_US"
     )
 
@@ -139,32 +148,35 @@ def snapshot():
     state = load_state()
     auth = f"Bearer {token()}"
     failures = 0
-    for house in HOUSES:
-        try:
-            snapshot_house(house, auth, state)
-        except Exception as e:  # one Market failing (e.g. during maintenance) must not block the others
-            failures += 1
-            log(f"snapshot: house-{house} FAILED: {e!r}")
+    for feed in FEEDS:
+        for house in HOUSES:
+            try:
+                snapshot_house(house, feed, auth, state)
+            except Exception as e:  # one feed failing (e.g. during maintenance) must not block the others
+                failures += 1
+                log(f"snapshot: {feed} house-{house} FAILED: {e!r}")
     if failures:
         sys.exit(1)
 
 
-def snapshot_house(house, auth, state):
-    key = f"commodities_last_modified_{house}"
-    # house 110 used an unsuffixed key before Blackwater was added
-    prev = state.get(key) or (state.get("commodities_last_modified") if house == 110 else None)
+def snapshot_house(house, feed, auth, state):
+    key = f"{feed}_last_modified_{house}"
+    # house 110 commodities used an unsuffixed key before Blackwater was added
+    prev = state.get(key) or (
+        state.get("commodities_last_modified") if (feed, house) == ("commodities", 110) else None
+    )
     headers = {"Authorization": auth}
     if prev:
         headers["If-Modified-Since"] = prev
-    status, resp_headers, body = request(commodities_url(house), headers=headers)
+    status, resp_headers, body = request(feed_url(house, feed), headers=headers)
     if status == 304:
-        log(f"snapshot: house-{house} unchanged since {prev}")
+        log(f"snapshot: {feed} house-{house} unchanged since {prev}")
         return
     lm = resp_headers.get("Last-Modified") or resp_headers.get("last-modified")
     stamp = email.utils.parsedate_to_datetime(lm) if lm else dt.datetime.now(dt.timezone.utc)
     n = len(json.loads(body).get("auctions", []))  # also validates JSON before saving
     path = (
-        DATA / "blizzard/commodities" / f"house-{house}"
+        DATA / "blizzard" / feed / f"house-{house}"
         / stamp.strftime("%Y/%m/%d") / f"{stamp.strftime('%Y%m%dT%H%M%SZ')}.json.gz"
     )
     if path.exists():
