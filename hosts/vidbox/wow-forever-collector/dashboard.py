@@ -7,9 +7,12 @@ Spec: .scratch/inventory-dashboard/spec.md (Pieces 2 and 3). Runs every 15 minut
      PC off or asleep: keep the last copy and carry on (not a failure).
   2. Price every character's bags with pricing.price_bags.
   3. Write the static site to <data>/inventory/site/ (index.html, <Character>/index.html).
+  4. If the pull reached the PC, push Prices.lua (the same Suggestions) into ForeverScribe's
+     add-on folder for the tooltip. The PC side is addon/wowpc-gate.sh.
 
-Usage: dashboard.py            pull, price, write; exit 1 only if the pull failed for a reason
-                               other than the PC being unreachable (bad key, file missing)
+Usage: dashboard.py            pull, price, write, push; exit 1 only if the pull or push failed
+                               for a reason other than the PC being unreachable (bad key, file
+                               missing, Prices.lua refused)
        dashboard.py --no-pull  price and write from the last copy
 
 Env: WOWF_DATA_DIR (archive root), WOWF_SSH (ssh binary), WOWF_WOWPC (ssh destination),
@@ -23,6 +26,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -31,7 +35,9 @@ from read_sv import parse  # noqa: E402
 
 import pricing  # noqa: E402
 
-SV = "/mnt/c/Program Files (x86)/World of Warcraft/_forever_/WTF/Account/SWIFTSTRIKER/SavedVariables/ForeverScribe.lua"
+# The PC side is addon/wowpc-gate.sh, the forced command on vidbox's key: it only answers
+# `pull` (cat the SavedVariables file) and `push-prices` (stdin -> ForeverScribe/Prices.lua).
+
 # ssh's messages when the PC (or WSL on it) is off, asleep or still booting: skip quietly.
 UNREACHABLE = re.compile(r"timed out|No route to host|Connection refused|Network is unreachable"
                          r"|Could not resolve|Connection closed|Connection reset|kex_exchange_identification")
@@ -39,6 +45,14 @@ UNREACHABLE = re.compile(r"timed out|No route to host|Connection refused|Network
 
 class PullError(Exception):
     """The PC answered but the pull failed (rejected key, changed host key, file missing)."""
+
+
+class PushError(Exception):
+    """The PC answered but refused or failed to write Prices.lua."""
+
+
+def _offline(returncode, err):
+    return returncode == 255 and UNREACHABLE.search(err) is not None
 
 
 def pull(dest, ssh):
@@ -49,7 +63,7 @@ def pull(dest, ssh):
     part = dest.with_name(dest.name + ".part")
     try:
         with open(part, "wb") as out:
-            p = subprocess.run([*ssh, f"cat '{SV}'"], stdout=out, stderr=subprocess.PIPE, timeout=120)
+            p = subprocess.run([*ssh, "pull"], stdout=out, stderr=subprocess.PIPE, timeout=120)
     except subprocess.TimeoutExpired:
         part.unlink(missing_ok=True)
         return "offline"
@@ -58,7 +72,7 @@ def pull(dest, ssh):
         os.replace(part, dest)
         return "pulled"
     part.unlink(missing_ok=True)
-    if p.returncode == 255 and UNREACHABLE.search(err):
+    if _offline(p.returncode, err):
         return "offline"
     raise PullError(f"ssh exited {p.returncode}: {err[-500:]}")
 
@@ -287,17 +301,84 @@ def write_site(site, inv):
     _write(site / "index.html", render_index(inv))
 
 
+# ---- Prices.lua: the same Suggestions, for ForeverScribe's tooltip ---------------------------
+# Loaded by the game from Interface/AddOns/ForeverScribe/ at login or /reload (shape: notes in
+# the ticket and ForeverScribe's Tooltip.lua). Never SavedVariables: the game overwrites those.
+
+def _lua_str(s):
+    out = []
+    for ch in s:
+        if ch in '"\\':
+            out.append("\\" + ch)
+        elif ord(ch) < 32:
+            out.append(f"\\{ord(ch):03d}")
+        else:
+            out.append(ch)  # non-ASCII goes in as raw UTF-8, which WoW's Lua keeps as bytes
+    return '"' + "".join(out) + '"'
+
+
+def _lua_val(v):
+    if v is None:
+        return "nil"
+    return _lua_str(v) if isinstance(v, str) else str(int(v))
+
+
+def _epoch(iso):
+    return int(dt.datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp())
+
+
+def push(text, ssh):
+    """Send Prices.lua to the PC. Returns "pushed" or "offline"; raises PushError otherwise."""
+    try:
+        p = subprocess.run([*ssh, "push-prices"], input=text.encode("utf-8"), stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=120)
+    except subprocess.TimeoutExpired:
+        return "offline"
+    err = p.stderr.decode(errors="replace").strip()
+    if p.returncode == 0:
+        return "pushed"
+    if _offline(p.returncode, err):
+        return "offline"
+    raise PushError(f"ssh exited {p.returncode}: {err[-500:]}")
+
+
+def prices_lua(inv, generated_at):
+    """Prices.lua text: ForeverScribePrices = {generatedAt, pricesAsOf (unix secs or nil),
+    items = {[itemId] = {suggestion, reason, listPrice (copper or nil), bw ("BW +N%" or nil)}}}.
+    One entry per item ID across all characters; a tradable copy wins over a soulbound or
+    quest one, since that's the copy with a price."""
+    best = {}
+    for c in inv["characters"]:
+        for r in c["rows"]:
+            tradable = not (r["bound"] or r["quest"])
+            if r["item_id"] not in best or (tradable and not best[r["item_id"]][0]):
+                best[r["item_id"]] = (tradable, r)
+    asof = inv.get("prices_as_of")
+    lines = ["-- Written by vidbox's wow-forever-inventory job. Do not edit; it is replaced every run.",
+             "ForeverScribePrices = {",
+             f"  generatedAt = {int(generated_at)},",
+             f"  pricesAsOf = {_epoch(asof) if asof else 'nil'},",
+             "  items = {"]
+    for i, (_, r) in sorted(best.items()):
+        lines.append(f"    [{int(i)}] = {{ suggestion = {_lua_str(r['suggestion'])}, reason = {_lua_str(r['reason'])}, "
+                     f"listPrice = {_lua_val(r['list_price'])}, bw = {_lua_val(r['bw_badge'])} }},")
+    lines += ["  },", "}", ""]
+    return "\n".join(lines)
+
+
 # ---- One timer run --------------------------------------------------------------------------
 
 def run(data, ssh, hold=None, today=None):
-    """Pull, price, write. Returns the exit code: 0, or 1 if the pull failed with the PC on."""
+    """Pull, price, write the site, push Prices.lua. Returns the exit code: 0, or 1 if the pull
+    or the push failed with the PC on."""
     data = Path(data)
     inv_dir = data / "inventory"
     lua = inv_dir / "ForeverScribe.lua"
-    failed = None
+    failed, pulled = None, None
     if ssh:
         try:
-            print(f"pull: {pull(lua, ssh)}")
+            pulled = pull(lua, ssh)
+            print(f"pull: {pulled}")
         except PullError as e:
             failed = e
             print(f"pull FAILED, keeping the last copy: {e}", file=sys.stderr)
@@ -306,6 +387,12 @@ def run(data, ssh, hold=None, today=None):
         inv = inventory(lua.read_text(encoding="utf-8", errors="replace"), data, hold=hold, today=today,
                         cache_dir=data / "pricing-cache")
     write_site(inv_dir / "site", inv)
+    if pulled == "pulled" and inv:  # PC on: refresh the tooltip's prices too
+        try:
+            print(f"push Prices.lua: {push(prices_lua(inv, time.time()), ssh)}")
+        except PushError as e:
+            failed = e
+            print(f"push Prices.lua FAILED: {e}", file=sys.stderr)
     for c in (inv or {}).get("characters", []):
         print(f"{c['name']}: {len(c['rows'])} items, net {pricing.money(c['total_net'])}, "
               f"bags as of {_ts(c['inventory_as_of'])}")
