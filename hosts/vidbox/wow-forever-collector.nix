@@ -12,13 +12,24 @@
 #   full text of each Forever staff topic with a new post and of the current
 #   hotfix thread, as a new timestamped copy whenever the text changed.
 # - wow-forever-daily: 12:00 UTC, saves TSM CSVs.
+# - wow-forever-digest: hourly at :10, runs digest.py. It writes a news digest with
+#   `claude -p` (Claude subscription token) when one is due: daily at the first run
+#   after 07:00 Pacific, plus whenever the collector saved a new copy of the hotfix
+#   thread. Digests go to digests/ in the archive; a short summary is pushed to the
+#   player's ntfy.sh topic.
 #
 # Data: /var/lib/wow-forever (raw gzipped responses, collector.log, state.json).
 # Every missed hour is history lost for good, so it is also in restic-offsite.
-# The secret is an env-style file: BLIZZARD_CLIENT_ID=... / BLIZZARD_CLIENT_SECRET=...
+# The secrets are env-style files: BLIZZARD_CLIENT_ID=... / BLIZZARD_CLIENT_SECRET=...,
+# and for the digest CLAUDE_CODE_OAUTH_TOKEN=... (from `claude setup-token`) / NTFY_TOPIC=...
 let
   collect = pkgs.writeShellScript "wow-forever-collect" ''
     exec ${pkgs.python3}/bin/python3 ${./wow-forever-collector/collect.py} "$@"
+  '';
+
+  # The whole directory, so digest.py finds digest_prompt.md beside it.
+  digest = pkgs.writeShellScript "wow-forever-digest" ''
+    exec ${pkgs.python3}/bin/python3 ${./wow-forever-collector}/digest.py "$@"
   '';
 
   mkService = mode: description: {
@@ -50,6 +61,51 @@ in
     sopsFile = ../../secrets/vidbox.yaml;
     owner = "root";
     mode = "0400";
+  };
+
+  sops.secrets.wow-forever-digest-env = {
+    format = "yaml";
+    sopsFile = ../../secrets/vidbox.yaml;
+    owner = "root";
+    mode = "0400";
+  };
+
+  systemd.services.wow-forever-digest = {
+    description = "WoW Forever: write the news digest with Claude when one is due";
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ];
+    environment = {
+      WOWF_DATA_DIR = "/var/lib/wow-forever";
+      WOWF_CLAUDE = "${pkgs.claude-code}/bin/claude";
+      HOME = "/var/cache/wow-forever-digest"; # claude keeps its config under $HOME
+      DISABLE_AUTOUPDATER = "1";
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${digest}";
+      DynamicUser = true;
+      User = "wow-forever"; # same dynamic user as the collector, so it can read the archive
+      StateDirectory = "wow-forever";
+      StateDirectoryMode = "0750";
+      CacheDirectory = "wow-forever-digest";
+      LoadCredential = "digest:${config.sops.secrets.wow-forever-digest-env.path}";
+      TimeoutStartSec = "20min";
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      PrivateDevices = true;
+      RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" ];
+    };
+  };
+
+  systemd.timers.wow-forever-digest = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*:10";
+      Persistent = true;
+      RandomizedDelaySec = 60;
+    };
   };
 
   systemd.services.wow-forever-snapshot =
