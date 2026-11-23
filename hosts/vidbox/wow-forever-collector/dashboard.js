@@ -9,6 +9,32 @@
   "use strict";
   var SVG = "http://www.w3.org/2000/svg";
 
+  // Light/dark toggle. No stored choice = follow the system (the page's <head> applies a stored
+  // one before the stylesheet). Picking the system's own theme clears the choice again.
+  (function themeToggle() {
+    var btn = document.getElementById("theme"), root = document.documentElement;
+    var dark = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+    if (!btn) return;
+    function system() { return dark && dark.matches ? "dark" : "light"; }
+    function shown() { return root.dataset.theme || system(); }
+    function label() {
+      var next = shown() === "dark" ? "light" : "dark";
+      btn.textContent = next === "dark" ? "☾ Dark" : "☀ Light";
+      btn.setAttribute("aria-label", "Switch to " + next + " mode");
+    }
+    btn.addEventListener("click", function () {
+      var next = shown() === "dark" ? "light" : "dark";
+      try {
+        if (next === system()) { delete root.dataset.theme; localStorage.removeItem("theme"); }
+        else { root.dataset.theme = next; localStorage.setItem("theme", next); }
+      } catch (e) { root.dataset.theme = next; }
+      label();
+    });
+    if (dark && dark.addEventListener) dark.addEventListener("change", label);
+    label();
+    btn.hidden = false;
+  })();
+
   function money(c) {
     if (c == null) return "–";
     c = Math.round(c);

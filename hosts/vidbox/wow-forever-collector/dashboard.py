@@ -28,6 +28,7 @@ Without them it uses `ssh wowpc` and the caller's ssh config. Stdlib only.
 """
 import datetime as dt
 import functools
+import hashlib
 import html
 import json
 import math
@@ -205,6 +206,12 @@ def _json_script(id_, obj):
     return f'<script type="application/json" id="{id_}">{data}</script>'
 
 
+# The viewer's light/dark choice (dashboard.js's toggle; none = follow the system), applied
+# before the stylesheet so a dark page never flashes light.
+THEME_EARLY = ('<script>try{var t=localStorage.getItem("theme");'
+               'if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>')
+
+
 def _page(title, body, depth):
     up = "../" * depth
     return f"""<!doctype html>
@@ -213,9 +220,11 @@ def _page(title, body, depth):
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{html.escape(title)}</title>
+{THEME_EARLY}
 <link rel="stylesheet" href="{up}dashboard.css">
 </head>
 <body>
+<button type="button" id="theme" class="theme" hidden></button>
 <main>
 {body}
 </main>
@@ -715,6 +724,18 @@ def newest_market_snapshots(data):
     return " ".join(newest) if any(newest) else None
 
 
+# What the site is built by: a deploy that changes any of these rebuilds the site and the Market
+# on the next run instead of waiting for the next snapshot.
+CODE_FILES = ("dashboard.py", "dashboard.css", "dashboard.js", "market.py", "pricing.py", "events.py")
+
+
+def code_version():
+    h = hashlib.sha256()
+    for name in CODE_FILES:
+        h.update((Path(__file__).parent / name).read_bytes())
+    return h.hexdigest()[:16]
+
+
 def _load_state(path):
     try:
         return json.loads(path.read_text())
@@ -742,6 +763,7 @@ def run(data, ssh, hold=None, today=None, now=None):
     market_page = inv_dir / "site" / "market" / "index.html"
     state = _load_state(state_file)
     snapshot = newest_snapshot(data)
+    code = code_version()
     failed, pulled, mtime = None, None, None
     if ssh:
         try:
@@ -760,7 +782,7 @@ def run(data, ssh, hold=None, today=None, now=None):
     new_save = online and mtime != state.get("sv_mtime")
     if (ssh and not failed and not new_save and snapshot == state.get("built")
             and not (online and snapshot != state.get("pushed")) and (inv_dir / "site" / "index.html").exists()
-            and market_page.exists()):
+            and market_page.exists() and code == state.get("code")):
         print("no change")
         return 0
     if online:
@@ -782,10 +804,12 @@ def run(data, ssh, hold=None, today=None, now=None):
     # an auctions-feed snapshot) alone stays fast. Its own state key: "built" is set on every full
     # run. --no-pull (no ssh) is the by-hand rebuild: always build.
     market_snapshots = newest_market_snapshots(data)
-    if not ssh or market_snapshots != state.get("market_built") or not market_page.exists():
+    if (not ssh or market_snapshots != state.get("market_built") or not market_page.exists()
+            or code != state.get("code")):
         started = time.monotonic()
         n = write_market(inv_dir / "site", data, cache_dir=data / "pricing-cache")
         state["market_built"] = market_snapshots
+        state["code"] = code
         print(f"market: {n} Commodities in {time.monotonic() - started:.1f}s")
     if pulled == "pulled":
         state["sv_mtime"] = mtime
