@@ -133,9 +133,10 @@ def _gone(prev, cur, gap):
     listing up, so an auction whose quantity dropped counts as sold. One that vanished at or
     below the item's new cheapest price counts as sold if it couldn't have expired (last seen
     VERY_LONG, or LONG with a gap of at most LONG_SAFE_GAP), and as "may have expired" if last
-    seen at SHORT/MEDIUM. One last seen at LONG over a longer gap (pairs are at most
-    MAX_PAIR_GAP apart, so rare), or without a time_left, counts in neither. Auctions vanishing
-    above the new floor are mostly undercutters cancelling to repost, so they don't count."""
+    seen at SHORT/MEDIUM, or at LONG over a longer gap (so Upper is every vanished floor listing:
+    the measure before the expiry filter). One without a time_left counts in neither. Auctions
+    vanishing above the new floor are mostly undercutters cancelling to repost, so they don't
+    count."""
     now = {aid: q for aid, _, q, _, _ in cur}
     floor = {}
     for _, item, _, price, _ in cur:
@@ -148,7 +149,7 @@ def _gone(prev, cur, gap):
             continue
         elif left == "VERY_LONG" or (left == "LONG" and gap <= LONG_SAFE_GAP):
             n, k = q, 0
-        elif left in EXPIRY_POSSIBLE:
+        elif left in EXPIRY_POSSIBLE or left == "LONG":
             n, k = 0, q
         else:
             continue
@@ -171,7 +172,7 @@ def _listed(listings):
 
 # Sold per day as three figures (edge ticket 37). lower: partial fills plus vanished floor
 # listings that couldn't have expired. upper: lower plus the vanished floor listings that may
-# have expired. central: lower / (1 - c), capped at upper, where c is the item's share of
+# have expired (edge ticket 42 adds LONG over a gap > 2h to ticket 37's SHORT/MEDIUM). central: lower / (1 - c), capped at upper, where c is the item's share of
 # listing-snapshots at SHORT/MEDIUM (Lower misses that share of sales); upper when c is 1.
 # Pages show central; Turnover and Days of supply use it; the slow-seller rule uses lower.
 Sold = namedtuple("Sold", "lower central upper")

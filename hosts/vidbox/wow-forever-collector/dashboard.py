@@ -511,8 +511,8 @@ def _c_demand(d):
                                _tile("Sold per day range", sold_range, "low end – high end"),
                                _tile("Days of supply", supply, "units listed ÷ sold per day")],
                     f"Sold per day counts units leaving the cheap end of the book between hourly snapshots. "
-                    f"{EXPIRY_NOTE} The range runs from counting none of the vanished listings that had under "
-                    f"2 hours left as sold to counting all of them; below about {TRUST_LOWER_BELOW} sold per day, trust only the low end. "
+                    f"{EXPIRY_NOTE} The range runs from counting none of those listings as sold to counting "
+                    f"all of them; below about {TRUST_LOWER_BELOW} sold per day, trust only the low end. "
                     f"It {SWEEPS_NOTE}. Daily bars on the chart use Pacific days.")
 
 
