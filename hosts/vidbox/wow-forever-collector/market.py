@@ -11,7 +11,7 @@ copper; times are UTC.
     index(archive, cache_dir=None, loaded=None) ->
       {"prices_as_of": ISO time of the newest Alliance Commodity snapshot or None,
        "items": [{"item_id", "name", "list_price", "change_24h", "change_7d" (fractions),
-                  "sold_per_day", "turnover" (copper per day), "series": [{"t", "price", "qty"}]}]}
+                  "sold_per_day" (Central), "turnover" (copper per day, on Central), "series": [{"t", "price", "qty"}]}]}
     Items are ranked by Turnover, highest first; items without one (sold out, or no snapshot
     pair in the last 7 days) come last, by name. Fields are None when there's no data.
 """
@@ -70,18 +70,18 @@ class Loaded:
         self.tsm = tsm(archive)
         self.vendor = pricing.load_vendor_prices(archive)
         a = self.alliance
-        # {item: sold per day over the last 7 days}, every Commodity at once
+        # {item: pricing.Sold per day over the last 7 days, or None}, every Commodity at once
         self.sold_per_day = a.sold_per_day_all(a.newest, "commodities") if a.newest else {}
         self.start = min((s[0][0] for s in a.series.values()), default=None)  # the archive's oldest snapshot
         self._by_day = None
 
     def daily(self, item):
-        """[(Pacific date, units sold per day that day)] for days with a snapshot pair, oldest
+        """[(Pacific date, Central sold per day that day)] for days with a snapshot pair, oldest
         first (pricing.Market.sold_per_day_by, grouped by Pacific day)."""
         if self._by_day is None:  # one pass over every pair, shared by all items' pages
             days = self.alliance.sold_per_day_by("commodities", lambda t: t.astimezone(pricing.PACIFIC).date())
             self._by_day = sorted((day, rates) for day, (hours, rates) in days.items() if hours)
-        return [(day, rates.get(item, 0)) for day, rates in self._by_day]
+        return [(day, rates.get(item, pricing.NOT_SOLD).central) for day, rates in self._by_day]
 
     def name(self, item):
         return (self.tsm.get(item) or {}).get("name") or f"item {item}"
@@ -97,14 +97,14 @@ def _rank(r):
 
 def index(archive, cache_dir=None, loaded=None):
     """Every Commodity seen in the Alliance archive, ranked by Turnover (shapes in the module
-    docstring). Turnover = 7-day sold per day x the current list price (GLOSSARY).
+    docstring). Turnover = 7-day sold per day (Central) x the current list price (GLOSSARY).
     loaded: a Loaded to reuse instead of reading the archive again."""
     loaded = loaded or load(archive, cache_dir)
     alliance = loaded.alliance
     rows = []
     for item, history in alliance.series.items():
         figures = pricing.price_figures(history, alliance.latest(item))
-        sold = loaded.sold_per_day.get(item)
+        sold = getattr(loaded.sold_per_day.get(item), "central", None)
         list_price = figures["list_price"]
         rows.append({"item_id": item, "name": loaded.name(item), "list_price": list_price,
                      "change_24h": figures["change_24h"], "change_7d": figures["change_7d"],
@@ -134,7 +134,8 @@ def commodity(loaded, item):
      "depth": {"prices": [{"gold" (1, 5, 20, 100), "price" (average per unit), "listed" (the
                book's total value when it holds less than that gold, else None)}]},
      "ladder": {"points": [(unit price, cumulative units)], "cap", "above" (units over the cap)},
-     "demand": {"sold_per_day", "days_of_supply", "daily": [(Pacific date, sold per day)]},
+     "demand": {"sold_per_day" (Central), "lower", "upper", "days_of_supply" (on Central),
+                "daily": [(Pacific date, Central sold per day)]},
      "blackwater": {"list_price", "net", "gap" (BW net - Alliance net), "gap_pct"},
      "movement": {"days_needed" (0 once the archive is 14 days old), "volatility",
                   "by_hour": [24, Pacific hour 0 first], "by_weekday": [7, Monday first]},
@@ -225,11 +226,13 @@ def _depth_line_chart(it):
 
 
 def _demand(it):
-    """Sold per day over the last 7 days (the shared function; includes possible Sweeps until
-    edge ticket 40), Days of supply = units listed now / sold per day, and daily bars."""
+    """Sold per day over the last 7 days (the shared function: Central, with the Lower-Upper
+    range; includes possible Sweeps until edge ticket 40), Days of supply = units listed now /
+    Central, and daily bars (Central)."""
     sold = it.loaded.sold_per_day.get(it.item)
-    return {"sold_per_day": sold,
-            "days_of_supply": it.now[2] / sold if it.now and sold else None,
+    central = sold.central if sold else None
+    return {"sold_per_day": central, "lower": sold.lower if sold else None, "upper": sold.upper if sold else None,
+            "days_of_supply": it.now[2] / central if it.now and central else None,
             "daily": it.loaded.daily(it.item)}
 
 

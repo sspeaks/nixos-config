@@ -10,7 +10,8 @@ Money is in copper; times are UTC.
     bag entry: {"item_id", "count", "vendor_price", "bound", "quest"} (bound/quest optional)
     item: {"item_id", "count", "vendor_price", "list_price", "net", "total_net",
            "change_24h", "change_7d" (fractions), "low_7d", "median_7d", "high_7d",
-           "sold_per_day", "bw_badge" ("BW +N%" or None), "commodity" (on the commodities feed),
+           "sold_per_day" (Central), "sold_per_day_lower" (Lower, for the slow-seller rule),
+           "bw_badge" ("BW +N%" or None), "commodity" (on the commodities feed),
            "series": {"alliance": [{"t", "price", "qty"}], "blackwater": [...]},
            "suggestion": "Sell" | "Hold" | "Vendor" | "Keep", "reason"}
     Price fields are None for Keep items and whenever there's no data.
@@ -20,6 +21,7 @@ import functools
 import gzip
 import json
 import math
+from collections import namedtuple
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -39,6 +41,11 @@ DEPOSIT_RATE_24H = 0.60
 BW_BADGE_MIN = 0.10  # show "BW +N%" only when Blackwater's net beats Alliance's by >= 10%
 BW_MIN_VOLUME = 0.20  # ...and Blackwater lists at least 20% as many units as Alliance
 MAX_PAIR_GAP = dt.timedelta(hours=3)  # longer gaps between snapshots don't count toward sold/day
+# The expiry filter (edge ticket 37). time_left only counts down: SHORT < 30 min, MEDIUM 30 min-2h,
+# LONG 2-12h, VERY_LONG > 12h. A floor listing that vanished from VERY_LONG, or from LONG with a gap
+# of at most LONG_SAFE_GAP, can't have expired; one that vanished from SHORT/MEDIUM may have.
+EXPIRY_POSSIBLE = ("SHORT", "MEDIUM")
+LONG_SAFE_GAP = dt.timedelta(hours=2)
 SOLD_WINDOW_DAYS = 7
 # Suggestion rule thresholds (spec, "Suggestion rule")
 SLOW_SELLER_PER_DAY = 1
@@ -70,12 +77,13 @@ def _snapshots(archive, feed, house):
 
 
 def _listings(path, feed):
-    """[(auction id, item id, quantity, unit price)]; auctions without a buyout are skipped."""
+    """[(auction id, item id, quantity, unit price, time_left)]; auctions without a buyout are
+    skipped."""
     key = "unit_price" if feed == "commodities" else "buyout"
     out = []
     for a in json.load(gzip.open(path)).get("auctions", []):
         if a.get(key):
-            out.append((a["id"], a["item"]["id"], a["quantity"], a[key]))
+            out.append((a["id"], a["item"]["id"], a["quantity"], a[key], a.get("time_left")))
     return out
 
 
@@ -83,7 +91,7 @@ def _list_prices(listings, feed):
     """{item: (list price, listed units)}. Commodities skip the cheapest 5% of units; other
     items use the lowest buyout for the item ID."""
     books = {}
-    for _, item, q, price in listings:
+    for _, item, q, price, _ in listings:
         books.setdefault(item, []).append((price, q))
     out = {}
     for item, levels in books.items():
@@ -119,34 +127,74 @@ def depth_price(book, budget):
     return (spent / units if units else None), (spent if spent < budget else None)
 
 
-def _gone(prev, cur):
-    """{item: units} that left the bottom of the book between two snapshots (the Backtest
-    simulator prototype's method, edge effort ticket 14). Buys fill from the cheapest listing
-    up, so an auction whose quantity dropped, or that vanished at or below the item's new
-    cheapest price, counts as sold. Auctions vanishing above the new floor are mostly
-    undercutters cancelling to repost, so they don't count."""
-    now = {aid: q for aid, _, q, _ in cur}
+def _gone(prev, cur, gap):
+    """{item: [units sold, units that may have expired]} that left the bottom of the book
+    between two snapshots `gap` apart (edge tickets 14 and 37). Buys fill from the cheapest
+    listing up, so an auction whose quantity dropped counts as sold. One that vanished at or
+    below the item's new cheapest price counts as sold if it couldn't have expired (last seen
+    VERY_LONG, or LONG with a gap of at most LONG_SAFE_GAP), and as "may have expired" if last
+    seen at SHORT/MEDIUM. One last seen at LONG over a longer gap (pairs are at most
+    MAX_PAIR_GAP apart, so rare), or without a time_left, counts in neither. Auctions vanishing
+    above the new floor are mostly undercutters cancelling to repost, so they don't count."""
+    now = {aid: q for aid, _, q, _, _ in cur}
     floor = {}
-    for _, item, _, price in cur:
+    for _, item, _, price, _ in cur:
         floor[item] = min(price, floor.get(item, price))
     out = {}
-    for aid, item, q, price in prev:
+    for aid, item, q, price, left in prev:
         if aid in now:
-            n = max(0, q - now[aid])
-        elif price <= floor.get(item, math.inf):
-            n = q
+            n, k = max(0, q - now[aid]), 0
+        elif price > floor.get(item, math.inf):
+            continue
+        elif left == "VERY_LONG" or (left == "LONG" and gap <= LONG_SAFE_GAP):
+            n, k = q, 0
+        elif left in EXPIRY_POSSIBLE:
+            n, k = 0, q
         else:
             continue
-        if n:
-            out[item] = out.get(item, 0) + n
+        if n or k:
+            v = out.setdefault(item, [0, 0])
+            v[0] += n
+            v[1] += k
     return out
+
+
+def _listed(listings):
+    """{item: [listings, listings at SHORT/MEDIUM]} in one snapshot: Central's c (edge ticket 37)."""
+    out = {}
+    for _, item, _, _, left in listings:
+        v = out.setdefault(item, [0, 0])
+        v[0] += 1
+        v[1] += left in EXPIRY_POSSIBLE
+    return out
+
+
+# Sold per day as three figures (edge ticket 37). lower: partial fills plus vanished floor
+# listings that couldn't have expired. upper: lower plus the vanished floor listings that may
+# have expired. central: lower / (1 - c), capped at upper, where c is the item's share of
+# listing-snapshots at SHORT/MEDIUM (Lower misses that share of sales); upper when c is 1.
+# Pages show central; Turnover and Days of supply use it; the slow-seller rule uses lower.
+Sold = namedtuple("Sold", "lower central upper")
+NOT_SOLD = Sold(0, 0, 0)
+
+
+def sold_figures(sold, maybe, listings, expiring, hours):
+    """Sold (per day) from units counted over `hours` of snapshot pairs: sold (Lower's units),
+    maybe (units that may have expired), listings and expiring (listing-snapshots, and those
+    at SHORT/MEDIUM, in the pairs' earlier snapshots).
+    Sweeps (edge ticket 40, Market dashboard ticket 06) will come out of `sold`, and so out of
+    Lower and Central, and go into Upper: pass them in here and add them to upper."""
+    lower, upper = 24 * sold / hours, 24 * (sold + maybe) / hours
+    c = expiring / listings if listings else 0
+    return Sold(lower, min(upper, lower / (1 - c)) if c < 1 else upper, upper)
 
 
 # The summary cache's format. Bump it when a summary gains or changes a field, so entries
 # written by an older version are recomputed. Entries from before the field existed are
 # version 1 (the format they have). 2: "book" (listings and price levels per item).
-# 3: "depth5" (the 5g Depth price per Commodity).
-CACHE_VERSION = 3
+# 3: "depth5" (the 5g Depth price per Commodity). 4: the expiry filter: "gone" is
+# {item: [sold, may have expired]}, and "listed" (the previous snapshot's listings per item).
+CACHE_VERSION = 4
 # The chart's Depth price line: the Depth price of this much gold in every snapshot. The cache
 # key and the chart's label follow it; changing it needs a CACHE_VERSION bump.
 DEPTH_LINE_GOLD = 5
@@ -160,21 +208,26 @@ def _depth_line_prices(listings, feed):
     if feed != "commodities":
         return {}
     books = {}
-    for _, item, q, price in listings:
+    for _, item, q, price, _ in listings:
         books.setdefault(item, []).append((price, q))
     return {i: round(depth_price(b, DEPTH_LINE_GOLD * GOLD)[0]) for i, b in books.items()}
 
 
 def _summarize(snapshot, prev_snapshot, feed, raw):
-    """{"v", "prev", "hours", "prices": {item: [list price, units]}, "gone": {item: units sold},
+    """{"v", "prev", "hours", "prices": {item: [list price, units]},
+    "gone": {item: [units sold, units that may have expired]} (_gone),
+    "listed": {item: [listings, at SHORT/MEDIUM]} in the previous snapshot (pairs only),
     "book": {item: [listings, price levels]}, DEPTH_LINE_KEY: {item: that Depth price}} for one
     snapshot file; raw(path) returns a snapshot's listings."""
     listings = raw(snapshot)
-    pair = prev_snapshot is not None and _stamp(snapshot) - _stamp(prev_snapshot) <= MAX_PAIR_GAP
+    gap = _stamp(snapshot) - _stamp(prev_snapshot) if prev_snapshot is not None else None
+    pair = gap is not None and gap <= MAX_PAIR_GAP
+    prev = raw(prev_snapshot) if pair else None
     return {"v": CACHE_VERSION, "prev": prev_snapshot.name if prev_snapshot else None,
-            "hours": (_stamp(snapshot) - _stamp(prev_snapshot)).total_seconds() / 3600 if pair else None,
+            "hours": gap.total_seconds() / 3600 if pair else None,
             "prices": {str(i): list(v) for i, v in _list_prices(listings, feed).items()},
-            "gone": {str(i): n for i, n in _gone(raw(prev_snapshot), listings).items()} if pair else {},
+            "gone": {str(i): v for i, v in _gone(prev, listings, gap).items()} if pair else {},
+            "listed": {str(i): v for i, v in _listed(prev).items()} if pair else {},
             "book": {str(i): v for i, v in _book(listings).items()},
             DEPTH_LINE_KEY: {str(i): v for i, v in _depth_line_prices(listings, feed).items()}}
 
@@ -182,7 +235,7 @@ def _summarize(snapshot, prev_snapshot, feed, raw):
 def _book(listings):
     """{item: [listings, distinct price levels]} in one snapshot."""
     n, levels = {}, {}
-    for _, item, _, price in listings:
+    for _, item, _, price, _ in listings:
         n[item] = n.get(item, 0) + 1
         levels.setdefault(item, set()).add(price)
     return {i: [n[i], len(levels[i])] for i in n}
@@ -226,7 +279,9 @@ class Market:
     """One Market's history for some items.
 
     series: {item: [(time, list price, units)] oldest first}
-    pairs: [(time, hours, feed, {item: units sold})] for consecutive snapshots of one feed
+    pairs: [(time, hours, feed, {item: [units sold, may have expired]},
+             {item: [listings, at SHORT/MEDIUM] in the earlier snapshot})]
+           for consecutive snapshots of one feed
     feed: {item: feed}; newest: time of the newest snapshot or None
     newest_by_feed: {feed: time of that feed's newest snapshot}
     books: {feed: {"<item>": [listings, price levels]} in that feed's newest snapshot}
@@ -253,7 +308,7 @@ class Market:
             if listings is None:
                 listings = _listings(path, feed)
             by_item = {}
-            for _, i, q, price in listings:
+            for _, i, q, price, _ in listings:
                 by_item.setdefault(i, []).append((price, q))
             for v in by_item.values():
                 v.sort()
@@ -277,30 +332,37 @@ class Market:
         return None
 
     def sold_per_day_by(self, feed, group):
-        """{key: (paired hours, {item: units sold per day})} over `feed`'s pairs of consecutive
+        """{key: (paired hours, {item: Sold per day})} over `feed`'s pairs of consecutive
         snapshots, grouped by key = group(the pair's later time); a None key leaves the pair out.
         Items that sold nothing in a group are absent from it. Every sold-per-day figure is
-        counted here."""
+        counted here (sold_figures: Lower, Central, Upper)."""
         totals = {}
-        for t, hours, f, gone in self.pairs:
+        for t, hours, f, gone, listed in self.pairs:
             key = group(t) if f == feed else None
             if key is None:
                 continue
             h, units = totals.get(key, (0, {}))
-            for i, n in gone.items():
-                units[i] = units.get(i, 0) + n
+            for i, (n, k) in gone.items():  # units: {item: [sold, maybe, listings, expiring]}
+                u = units.setdefault(i, [0, 0, 0, 0])
+                u[0] += n
+                u[1] += k
+            for i, (n, k) in listed.items():
+                u = units.setdefault(i, [0, 0, 0, 0])
+                u[2] += n
+                u[3] += k
             totals[key] = (h + hours, units)
-        return {k: (h, {i: 24 * n / h for i, n in units.items()} if h else {}) for k, (h, units) in totals.items()}
+        return {k: (h, {i: sold_figures(*u, h) for i, u in units.items() if u[0] or u[1]} if h else {})
+                for k, (h, units) in totals.items()}
 
     def sold_per_day_all(self, end, feed, days=SOLD_WINDOW_DAYS):
-        """{item: units per day leaving the bottom of the book over (end - days, end]} for every
-        item of `feed`; None without a pair of consecutive snapshots in that window."""
+        """{item: Sold per day (units leaving the bottom of the book) over (end - days, end]} for
+        every item of `feed`; None without a pair of consecutive snapshots in that window."""
         start = end - dt.timedelta(days=days)
         hours, rates = self.sold_per_day_by(feed, lambda t: True if start < t <= end else None).get(True, (0, {}))
-        return {i: (rates.get(i, 0) if hours else None) for i, f in self.feed.items() if f == feed}
+        return {i: (rates.get(i, NOT_SOLD) if hours else None) for i, f in self.feed.items() if f == feed}
 
     def sold_per_day(self, item, end, days=SOLD_WINDOW_DAYS):
-        """One item's sold_per_day_all figure (None for an item this Market hasn't seen)."""
+        """One item's sold_per_day_all Sold (None for an item this Market hasn't seen)."""
         feed = self.feed.get(item)
         return self.sold_per_day_all(end, feed, days).get(item) if feed else None
 
@@ -318,8 +380,9 @@ def load_market(archive, house, items=None, cache_dir=None, feeds=FEEDS):
             m.newest_by_feed[feed] = max(t, m.newest_by_feed.get(feed, t))
             m.books[feed] = summary["book"]  # oldest first: the newest snapshot's book stays
             if summary["hours"] is not None:
-                m.pairs.append((t, summary["hours"], feed, {int(i): n for i, n in summary["gone"].items()
-                                                            if want is None or i in want}))
+                m.pairs.append((t, summary["hours"], feed,
+                                {int(i): v for i, v in summary["gone"].items() if want is None or i in want},
+                                {int(i): v for i, v in summary["listed"].items() if want is None or i in want}))
             prices, depth_line = summary["prices"], summary[DEPTH_LINE_KEY]
             if want is not None:
                 prices = {i: prices[i] for i in want & prices.keys()}
@@ -436,7 +499,7 @@ def suggest(row, bag, series, hold, today):
     for item, until, why in hold:
         if item == row["item_id"] and today <= until:
             return "Hold", f"{why} (until {until.isoformat()})"
-    vendor, net, spd = row["vendor_price"], row["net"], row["sold_per_day"]
+    vendor, net, spd = row["vendor_price"], row["net"], row["sold_per_day_lower"]
     if vendor and vendor >= net:
         return "Vendor", f"vendor {money(vendor)} vs {money(net)} net on Alliance"
     if (vendor and spd is not None and spd < SLOW_SELLER_PER_DAY
@@ -484,14 +547,17 @@ def price_bags(bags, archive, hold=None, today=None, cache_dir=None):
         history = alliance.series.get(item_id, []) if tradable else []
         now = alliance.latest(item_id) if tradable else None
         row = {"item_id": item_id, "count": bag.get("count", 1), "vendor_price": vendor,
-               **price_figures(history, now), "net": None, "total_net": None, "sold_per_day": None, "bw_badge": None,
+               **price_figures(history, now), "net": None, "total_net": None, "sold_per_day": None, "sold_per_day_lower": None,
+               "bw_badge": None,
                "commodity": alliance.feed.get(item_id) == "commodities",
                "series": {"alliance": points(history),
                           "blackwater": points(blackwater.series.get(item_id, []))}}
         if now:
             row["net"] = net_value(row["list_price"], vendor)
             row["total_net"] = row["net"] * row["count"]
-            row["sold_per_day"] = alliance.sold_per_day(item_id, now[0])
+            sold = alliance.sold_per_day(item_id, now[0])
+            if sold:
+                row["sold_per_day"], row["sold_per_day_lower"] = sold.central, sold.lower
             row["bw_badge"] = _bw_badge(row["net"], now, blackwater.latest(item_id), vendor)
         row["suggestion"], row["reason"] = suggest(row, bag, history, hold, today)
         rows.append(row)

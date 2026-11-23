@@ -359,7 +359,8 @@ def render_market(idx):
 <span class="muted" id="shown" aria-live="polite"></span></p>
 {table}
 <p class="foot">List price: Alliance, after skipping the cheapest 5% of listed units. Turnover: sold per day
-over the last 7 days (includes possible Sweeps) × list price. 24h, 7d: change in list price; the 7 days
+over the last 7 days × list price. Sold per day: units leaving the cheap end of the book between hourly snapshots.
+{EXPIRY_NOTE} It {SWEEPS_NOTE}. 24h, 7d: change in list price; the 7 days
 column sorts by 7d change. Statistics only, not a Recommendation.</p>"""
     return _page("Market", body, 1)
 
@@ -370,6 +371,9 @@ column sorts by 7d change. Statistics only, not a Recommendation.</p>"""
 # (COMMODITY_SECTIONS); each takes market.commodity's dict and returns HTML, so a new section
 # is one function added to the list.
 SWEEPS_NOTE = "includes possible Sweeps"
+EXPIRY_NOTE = ("A listing that vanished when it could have expired isn't counted as sold; sold per day is "
+               "scaled up for the sales that rule misses.")
+TRUST_LOWER_BELOW = 5  # sold per day: below this, only the range's low end is trustworthy (edge ticket 37)
 
 
 def _tile(label, value, sub=None):
@@ -502,10 +506,14 @@ def _c_demand(d):
     supply = _rate(m["days_of_supply"])
     if m["sold_per_day"] == 0 and d["supply"]["units"]:
         supply = '<span class="muted">no sales in 7 days</span>'
+    sold_range = '<span class="muted">–</span>' if m["lower"] is None else f'{_rate(m["lower"])}–{_rate(m["upper"])}'
     return _section("Demand", [_tile("Sold per day", _rate(m["sold_per_day"]), "last 7 days"),
+                               _tile("Sold per day range", sold_range, "low end – high end"),
                                _tile("Days of supply", supply, "units listed ÷ sold per day")],
-                    f"Sold per day counts units leaving the cheap end of the book between hourly snapshots; "
-                    f"it {SWEEPS_NOTE}. Daily bars on the chart use Pacific days.")
+                    f"Sold per day counts units leaving the cheap end of the book between hourly snapshots. "
+                    f"{EXPIRY_NOTE} The range runs from counting none of the vanished listings that had under "
+                    f"2 hours left as sold to counting all of them; below about {TRUST_LOWER_BELOW} sold per day, trust only the low end. "
+                    f"It {SWEEPS_NOTE}. Daily bars on the chart use Pacific days.")
 
 
 def _c_blackwater(d):
