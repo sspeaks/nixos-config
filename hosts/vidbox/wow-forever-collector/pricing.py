@@ -10,12 +10,13 @@ Money is in copper; times are UTC.
     bag entry: {"item_id", "count", "vendor_price", "bound", "quest"} (bound/quest optional)
     item: {"item_id", "count", "vendor_price", "list_price", "net", "total_net",
            "change_24h", "change_7d" (fractions), "low_7d", "median_7d", "high_7d",
-           "sold_per_day", "bw_badge" ("BW +N%" or None),
+           "sold_per_day", "bw_badge" ("BW +N%" or None), "commodity" (on the commodities feed),
            "series": {"alliance": [{"t", "price", "qty"}], "blackwater": [...]},
            "suggestion": "Sell" | "Hold" | "Vendor" | "Keep", "reason"}
     Price fields are None for Keep items and whenever there's no data.
 """
 import datetime as dt
+import functools
 import gzip
 import json
 import math
@@ -122,19 +123,30 @@ def _gone(prev, cur):
 
 # The summary cache's format. Bump it when a summary gains or changes a field, so entries
 # written by an older version are recomputed. Entries from before the field existed are
-# version 1 (the format they have).
-CACHE_VERSION = 1
+# version 1 (the format they have). 2: "book" (listings and price levels per item).
+CACHE_VERSION = 2
 
 
 def _summarize(snapshot, prev_snapshot, feed, raw):
-    """{"v", "prev", "hours", "prices": {item: [list price, units]}, "gone": {item: units sold}}
-    for one snapshot file; raw(path) returns a snapshot's listings."""
+    """{"v", "prev", "hours", "prices": {item: [list price, units]}, "gone": {item: units sold},
+    "book": {item: [listings, price levels]}} for one snapshot file; raw(path) returns a
+    snapshot's listings."""
     listings = raw(snapshot)
     pair = prev_snapshot is not None and _stamp(snapshot) - _stamp(prev_snapshot) <= MAX_PAIR_GAP
     return {"v": CACHE_VERSION, "prev": prev_snapshot.name if prev_snapshot else None,
             "hours": (_stamp(snapshot) - _stamp(prev_snapshot)).total_seconds() / 3600 if pair else None,
             "prices": {str(i): list(v) for i, v in _list_prices(listings, feed).items()},
-            "gone": {str(i): n for i, n in _gone(raw(prev_snapshot), listings).items()} if pair else {}}
+            "gone": {str(i): n for i, n in _gone(raw(prev_snapshot), listings).items()} if pair else {},
+            "book": {str(i): v for i, v in _book(listings).items()}}
+
+
+def _book(listings):
+    """{item: [listings, distinct price levels]} in one snapshot."""
+    n, levels = {}, {}
+    for _, item, _, price in listings:
+        n[item] = n.get(item, 0) + 1
+        levels.setdefault(item, set()).add(price)
+    return {i: [n[i], len(levels[i])] for i in n}
 
 
 def _summaries(archive, feed, house, cache_dir=None):
@@ -176,10 +188,20 @@ class Market:
     series: {item: [(time, list price, units)] oldest first}
     pairs: [(time, hours, feed, {item: units sold})] for consecutive snapshots of one feed
     feed: {item: feed}; newest: time of the newest snapshot or None
-    newest_by_feed: {feed: time of that feed's newest snapshot}"""
+    newest_by_feed: {feed: time of that feed's newest snapshot}
+    books: {feed: {"<item>": [listings, price levels]} in that feed's newest snapshot}"""
 
     def __init__(self):
         self.series, self.pairs, self.feed, self.newest, self.newest_by_feed = {}, [], {}, None, {}
+        self.books = {}
+
+    def book(self, item):
+        """(listings, distinct price levels) in the newest snapshot of the item's feed, or None
+        when it isn't listed there."""
+        if not self.latest(item):
+            return None
+        v = self.books.get(self.feed[item], {}).get(str(item))
+        return tuple(v) if v else None
 
     def latest(self, item):
         """(time, list price, units) if the item is listed in the newest snapshot of its feed,
@@ -198,6 +220,19 @@ class Market:
         hours = sum(h for h, _ in pairs)
         return 24 * sum(g.get(item, 0) for _, g in pairs) / hours if hours else None
 
+    def sold_per_day_all(self, end, feed, days=SOLD_WINDOW_DAYS):
+        """{item: sold_per_day(item, end, days)} for every item of `feed`, in one pass over the
+        pairs (the same figures; for building pages for every item)."""
+        pairs = [(h, g) for t, h, f, g in self.pairs if f == feed and end - dt.timedelta(days=days) < t <= end]
+        hours = sum(h for h, _ in pairs)
+        if not hours:
+            return {i: None for i, f in self.feed.items() if f == feed}
+        units = {}
+        for _, g in pairs:
+            for i, n in g.items():
+                units[i] = units.get(i, 0) + n
+        return {i: 24 * units.get(i, 0) / hours for i, f in self.feed.items() if f == feed}
+
 
 def load_market(archive, house, items=None, cache_dir=None, feeds=FEEDS):
     """One Market's history for `items` (all items if None) in `feeds`, as a Market."""
@@ -207,6 +242,7 @@ def load_market(archive, house, items=None, cache_dir=None, feeds=FEEDS):
         for t, summary in _summaries(archive, feed, house, cache_dir):
             m.newest = max(t, m.newest or t)
             m.newest_by_feed[feed] = max(t, m.newest_by_feed.get(feed, t))
+            m.books[feed] = summary["book"]  # oldest first: the newest snapshot's book stays
             if summary["hours"] is not None:
                 m.pairs.append((t, summary["hours"], feed, {int(i): n for i, n in summary["gone"].items()
                                                             if want is None or i in want}))
@@ -238,11 +274,13 @@ def load_hold_list():
 ISO_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
+@functools.lru_cache(maxsize=8192)  # every item shares the same few hundred snapshot times
 def iso(t):
     """UTC datetime -> "2026-11-22T07:25:10Z", the one time format of the job's outputs."""
     return t.strftime(ISO_FORMAT)
 
 
+@functools.lru_cache(maxsize=8192)
 def from_iso(text):
     """"2026-11-22T07:25:10Z" -> UTC datetime."""
     return dt.datetime.strptime(text, ISO_FORMAT).replace(tzinfo=dt.timezone.utc)
@@ -358,6 +396,7 @@ def price_bags(bags, archive, hold=None, today=None, cache_dir=None):
         row = {"item_id": item_id, "count": bag.get("count", 1), "vendor_price": vendor, "list_price": None,
                "net": None, "total_net": None, "change_24h": None, "change_7d": None,
                "low_7d": None, "median_7d": None, "high_7d": None, "sold_per_day": None, "bw_badge": None,
+               "commodity": alliance.feed.get(item_id) == "commodities",
                "series": {"alliance": _points(history),
                           "blackwater": _points(blackwater.series.get(item_id, []))}}
         if now:

@@ -12,8 +12,8 @@ Spec: .scratch/inventory-dashboard/spec.md (Pieces 2 and 3). Runs every minute o
   2. Price every character's bags with pricing.price_bags.
   3. Write the static site to <data>/inventory/site/ (index.html, <Character>/index.html).
      When a price snapshot arrived since the Market was last built, also write the Market
-     section (market/index.html: every Commodity, from market.py). A save alone doesn't
-     rebuild it.
+     section (market/index.html: every Commodity; market/<item id>/index.html: one Commodity
+     page each; both from market.py, one archive load). A save alone doesn't rebuild it.
   4. If the pull reached the PC, push Prices.lua (the same Suggestions) into ForeverScribe's
      add-on folder for the tooltip. The PC side is addon/wowpc-gate.sh.
 
@@ -27,6 +27,7 @@ WOWF_WOWPC_KNOWN_HOSTS (pinned host key file), CREDENTIALS_DIRECTORY/wowpc (priv
 Without them it uses `ssh wowpc` and the caller's ssh config. Stdlib only.
 """
 import datetime as dt
+import functools
 import html
 import json
 import os
@@ -259,9 +260,11 @@ def _row(key, r):
     else:
         price = ""
     bw = f'<span class="badge">{e(r["bw_badge"])}</span>' if r["bw_badge"] else ""
+    link = (f' <a class="mlink" href="../market/{r["item_id"]}/" title="{e(r["name"])} on the Market">Market</a>'
+            if r.get("commodity") else "")
     return (f'<tr class="item" data-key="{key}">'
             f'<th scope="row"><button type="button" class="expand" aria-expanded="false"{quality}>'
-            f'<span class="q" aria-hidden="true"></span>{e(r["name"])}</button></th>'
+            f'<span class="q" aria-hidden="true"></span>{e(r["name"])}</button>{link}</th>'
             f'<td class="num">{r["count"]}</td>'
             f'<td><span class="sugg sugg-{r["suggestion"].lower()}">{r["suggestion"]}</span> '
             f'<span class="reason">{e(r["reason"])}</span></td>'
@@ -303,8 +306,8 @@ def _thin(points):
     """The last 7 days of points, thinned to at most SPARK_POINTS (the newest always kept)."""
     if not points:
         return points
-    end = _epoch_min(points[-1]["t"])
-    week = [p for p in points if _epoch_min(p["t"]) >= end - 7 * 1440]
+    start = pricing.iso(pricing.from_iso(points[-1]["t"]) - dt.timedelta(days=7))
+    week = [p for p in points if p["t"] >= start]  # one ISO format: string order is time order
     step = -(-len(week) // SPARK_POINTS)
     return week[::-1][::step][::-1]
 
@@ -350,10 +353,141 @@ column sorts by 7d change. Statistics only, not a Recommendation.</p>"""
     return _page("Market", body, 1)
 
 
+# ---- A Commodity's page (market.commodity's data) ------------------------------------------
+# market/<item id>/index.html: figures as server-side tiles (no JS needed), then the chart,
+# drawn by dashboard.js from <script id="commodity">. The page is a list of sections
+# (COMMODITY_SECTIONS); each takes market.commodity's dict and returns HTML, so a new section
+# is one function added to the list.
+SWEEPS_NOTE = "includes possible Sweeps"
+
+
+def _tile(label, value, sub=None):
+    sub = f'<span class="sub">{sub}</span>' if sub else ""
+    return f'<div class="tile"><span class="label">{label}</span><span class="value">{value}</span>{sub}</div>'
+
+
+def _m(c):
+    return '<span class="muted">–</span>' if c is None else pricing.money(c)
+
+
+def _section(title, tiles, note="", extra=""):
+    note = f'<p class="note">{note}</p>' if note else ""
+    return f'<section><h2>{title}</h2><div class="stats">{"".join(tiles)}</div>{extra}{note}</section>'
+
+
+def _vendor_text(v):
+    if v is None:
+        return '<span class="muted">no vendor price known</span>'
+    return '<span class="muted">can\'t be sold to a vendor</span>' if v == 0 else pricing.money(v)
+
+
+def _c_price(d):
+    p = d["price"]
+    changes = f'24h {_pct(p["change_24h"])} · 7d {_pct(p["change_7d"])}' if p["list_price"] is not None else ""
+    t = p["tsm"] or {}
+    note = "List price: after skipping the cheapest 5% of listed units. Net value: per unit, after the 5% cut"
+    note += " and a 24h deposit." if p["deposit_known"] else "; the 24h deposit is left out (no vendor price known)."
+    return _section("Price", [
+        _tile("List price", _m(p["list_price"]) if p["list_price"] is not None else '<span class="muted">sold out</span>',
+              changes),
+        _tile("7-day low", _m(p["low_7d"])), _tile("7-day median", _m(p["median_7d"])),
+        _tile("7-day high", _m(p["high_7d"])),
+        _tile("Vendor price", _vendor_text(p["vendor_price"])),
+        _tile("Net value", _m(p["net"])),
+        _tile("TSM market value", _m(t.get("market_value")), "TSM, for reference"),
+        _tile("TSM historical", _m(t.get("historical")), "TSM, for reference")], note)
+
+
+def _c_chart(d):
+    return ('<section><h2>Chart</h2><div id="chart" class="market-chart">'
+            '<noscript><p class="empty">The chart needs JavaScript.</p></noscript></div></section>')
+
+
+def _count(n):
+    return '<span class="muted">–</span>' if n is None else f"{n:,}"
+
+
+def _c_supply(d):
+    s = d["supply"]
+    return _section("Supply", [_tile("Units listed", _count(s["units"])), _tile("Listings", _count(s["listings"])),
+                               _tile("Price levels", _count(s["levels"]))],
+                    "In the latest snapshot. Price levels: distinct unit prices listed.")
+
+
+def _rate(x):
+    if x is None:
+        return '<span class="muted">–</span>'
+    return f"{x:.1f}" if x < 10 else f"{round(x):,}"
+
+
+def _c_demand(d):
+    m = d["demand"]
+    return _section("Demand", [_tile("Sold per day", _rate(m["sold_per_day"]), "last 7 days"),
+                               _tile("Days of supply", _rate(m["days_of_supply"]), "units listed ÷ sold per day")],
+                    f"Sold per day counts units leaving the cheap end of the book between hourly snapshots; "
+                    f"it {SWEEPS_NOTE}. Daily bars on the chart use Pacific days.")
+
+
+def _c_blackwater(d):
+    b = d["blackwater"]
+    gap = _m(b["gap"])
+    if b["gap"] is not None and b["gap"] > 0:
+        gap = "+" + gap
+    return _section("Blackwater", [
+        _tile("Blackwater list price", _m(b["list_price"]) if b["list_price"] is not None
+              else '<span class="muted">not listed</span>'),
+        _tile("Blackwater net", _m(b["net"]), "after its 15% cut"),
+        _tile("Net gap", gap, None if b["gap_pct"] is None else f"{_pct(b['gap_pct'])} vs Alliance net")],
+        "For comparison only. Net gap: Blackwater's net minus Alliance's, per unit, with the same deposit.")
+
+
+COMMODITY_SECTIONS = [_c_price, _c_chart, _c_supply, _c_demand, _c_blackwater]
+
+
+def _day_min(day):
+    return int(dt.datetime.combine(day, dt.time(), market.PACIFIC).timestamp() // 60)
+
+
+@functools.lru_cache(maxsize=8192)  # every page shares the same few hundred snapshot times
+def _minute(t):
+    return int(t.timestamp() // 60)
+
+
+def _chart_data(d):
+    """What dashboard.js's chart draws: compact [minute, ...] arrays. sold: [[day start, next
+    day start, sold per day]] (Pacific days); lines: extra price-panel lines; markers: events."""
+    s, c = d["series"], d["chart"]
+    em = _minute
+    vendor = d["price"]["vendor_price"]
+    return {"name": d["name"], "vendor": vendor or None,
+            "a": [[em(t), p, q] for t, p, q in s["alliance"]],
+            "b": [[em(t), p] for t, p, _ in s["blackwater"]],
+            "sold": [[_day_min(day), _day_min(day + dt.timedelta(days=1)), round(v, 2)]
+                     for day, v in d["demand"]["daily"]],
+            "lines": [{"key": ln["key"], "label": ln["label"], "pts": [[em(t), p] for t, p in ln["points"]]}
+                      for ln in c["lines"]],
+            "markers": [{"t": em(m["t"]), "title": m["title"]} for m in c["markers"]]}
+
+
+def render_commodity(d):
+    e = html.escape
+    body = (f'<nav><a href="../">← Market</a></nav>\n<h1>{e(d["name"])}</h1>\n'
+            f'<p class="meta">Prices as of {_time(d["prices_as_of"])} · Alliance Market · item {d["item_id"]}</p>\n'
+            + "\n".join(f(d) for f in COMMODITY_SECTIONS)
+            + '\n<p class="foot">All figures are Alliance unless marked. Statistics only, not a Recommendation.</p>\n'
+            + _json_script("commodity", _chart_data(d)))
+    return _page(f"{d['name']} · Market", body, 2)
+
+
 def write_market(site, data, cache_dir=None):
-    """Write <site>/market/index.html from the archive. Returns the number of Commodities."""
-    idx = market.index(data, cache_dir=cache_dir)
-    _write(Path(site) / "market" / "index.html", render_market(idx))
+    """Write <site>/market/index.html and market/<item id>/index.html for every Commodity, from
+    one load of the archive. Returns the number of Commodities."""
+    loaded = market.load(data, cache_dir)
+    idx = market.index(data, loaded=loaded)
+    root = Path(site) / "market"
+    for r in idx["items"]:
+        _write(root / str(r["item_id"]) / "index.html", render_commodity(market.commodity(loaded, r["item_id"])))
+    _write(root / "index.html", render_market(idx))
     return len(idx["items"])
 
 
