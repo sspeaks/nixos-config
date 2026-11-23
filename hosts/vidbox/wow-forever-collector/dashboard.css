@@ -14,6 +14,7 @@
   --alliance: #2a78d6;
   --blackwater: #eb6834;
   --vendor: #898781;
+  --depth5: #1baf7a;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -30,6 +31,7 @@
     --alliance: #3987e5;
     --blackwater: #d95926;
     --vendor: #898781;
+    --depth5: #199e70;
   }
 }
 :root[data-theme="dark"] {
@@ -46,6 +48,7 @@
   --alliance: #3987e5;
   --blackwater: #d95926;
   --vendor: #898781;
+  --depth5: #199e70;
 }
 
 * { box-sizing: border-box; }
@@ -185,6 +188,13 @@ section .stats .tile { margin: 0; min-width: 120px; }
 .marker-hit { stroke: transparent; stroke-width: 12; }
 /* Extra price lines (drawChart's d.lines): each sets its own color by its key. */
 .line.extra { stroke: var(--ink-2); stroke-width: 1.5; }
+.line.extra.depth5 { stroke: var(--depth5); stroke-width: 2; }
+/* Order book ladder (server-side SVG): Alliance data, so the Alliance hue. */
+.ladder-box { max-width: 580px; background: var(--surface); border: 1px solid var(--ring); border-radius: 8px; padding: 8px; }
+.ladder { display: block; width: 100%; height: auto; }
+.ladder text { fill: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.ladder .grid-line { stroke: var(--grid); stroke-width: 1; }
+.ladder-line { fill: none; stroke: var(--alliance); stroke-width: 2; stroke-linejoin: round; }
 .mlink { margin-left: 8px; font-size: 12px; font-weight: 400; color: var(--ink-2); }
 @media (max-width: 560px) {
   section .stats .tile { min-width: calc(50% - 4px); }

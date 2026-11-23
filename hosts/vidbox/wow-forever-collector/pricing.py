@@ -98,6 +98,24 @@ def _list_prices(listings, feed):
     return out
 
 
+def depth_price(book, budget):
+    """The Depth price of spending `budget` copper on a book [(unit price, units)]: whole
+    levels from the cheapest upward (no 5% skip), then as many whole units of the next as still
+    fit. Returns (average unit price, listed): listed is the book's total value in copper when
+    it holds less than the budget, else None. One unit dearer than the budget costs its price;
+    an empty book is (None, 0). The same rule as backtest/dec9-buy-check/depth.py."""
+    spent = units = 0
+    for price, q in sorted(book):
+        if spent + price * q <= budget:
+            spent, units = spent + price * q, units + q
+            continue
+        k = (budget - spent) // price
+        if units + k == 0:
+            return price, None
+        return (spent + price * k) / (units + k), None
+    return (spent / units if units else None), (spent if spent < budget else None)
+
+
 def _gone(prev, cur):
     """{item: units} that left the bottom of the book between two snapshots (the Backtest
     simulator prototype's method, edge effort ticket 14). Buys fill from the cheapest listing
@@ -124,12 +142,25 @@ def _gone(prev, cur):
 # The summary cache's format. Bump it when a summary gains or changes a field, so entries
 # written by an older version are recomputed. Entries from before the field existed are
 # version 1 (the format they have). 2: "book" (listings and price levels per item).
-CACHE_VERSION = 2
+# 3: "depth5" (the 5g Depth price per Commodity).
+CACHE_VERSION = 3
+DEPTH_LINE_BUDGET = 50_000  # the chart's Depth price line: 5g
+
+
+def _depth_line(listings, feed):
+    """{item: 5g Depth price, rounded to the copper} for a commodities snapshot; {} otherwise."""
+    if feed != "commodities":
+        return {}
+    books = {}
+    for _, item, q, price in listings:
+        books.setdefault(item, []).append((price, q))
+    return {i: round(depth_price(b, DEPTH_LINE_BUDGET)[0]) for i, b in books.items()}
 
 
 def _summarize(snapshot, prev_snapshot, feed, raw):
     """{"v", "prev", "hours", "prices": {item: [list price, units]}, "gone": {item: units sold},
-    "book": {item: [listings, price levels]}} for one snapshot file; raw(path) returns a
+    "book": {item: [listings, price levels]}, "depth5": {item: 5g Depth price}} for one
+    snapshot file; raw(path) returns a
     snapshot's listings."""
     listings = raw(snapshot)
     pair = prev_snapshot is not None and _stamp(snapshot) - _stamp(prev_snapshot) <= MAX_PAIR_GAP
@@ -137,7 +168,8 @@ def _summarize(snapshot, prev_snapshot, feed, raw):
             "hours": (_stamp(snapshot) - _stamp(prev_snapshot)).total_seconds() / 3600 if pair else None,
             "prices": {str(i): list(v) for i, v in _list_prices(listings, feed).items()},
             "gone": {str(i): n for i, n in _gone(raw(prev_snapshot), listings).items()} if pair else {},
-            "book": {str(i): v for i, v in _book(listings).items()}}
+            "book": {str(i): v for i, v in _book(listings).items()},
+            "depth5": {str(i): v for i, v in _depth_line(listings, feed).items()}}
 
 
 def _book(listings):
@@ -149,10 +181,11 @@ def _book(listings):
     return {i: [n[i], len(levels[i])] for i in n}
 
 
-def _summaries(archive, feed, house, cache_dir=None):
+def _summaries(archive, feed, house, cache_dir=None, loaded=None):
     """Yield (time, summary) per snapshot, oldest first. With cache_dir, each snapshot's
-    summary is kept there, so a later run parses only new snapshots."""
-    loaded = {}
+    summary is kept there, so a later run parses only new snapshots. loaded: a dict that
+    keeps the last snapshots' parsed listings {path: listings}, for the caller to reuse."""
+    loaded = {} if loaded is None else loaded
 
     def raw(path):  # keep at most the current and previous snapshot's listings in memory
         if path not in loaded:
@@ -189,11 +222,32 @@ class Market:
     pairs: [(time, hours, feed, {item: units sold})] for consecutive snapshots of one feed
     feed: {item: feed}; newest: time of the newest snapshot or None
     newest_by_feed: {feed: time of that feed's newest snapshot}
-    books: {feed: {"<item>": [listings, price levels]} in that feed's newest snapshot}"""
+    books: {feed: {"<item>": [listings, price levels]} in that feed's newest snapshot}
+    depth5: {item: [(time, 5g Depth price)] oldest first} (Commodities)"""
 
     def __init__(self):
         self.series, self.pairs, self.feed, self.newest, self.newest_by_feed = {}, [], {}, None, {}
-        self.books = {}
+        self.books, self.depth5 = {}, {}
+        self._raw = {}     # {feed: (archive, house, {path: listings} parsed during the load)}
+        self._levels = {}  # {feed: {item: [(unit price, units)]}}, built on first use
+
+    def levels(self, item):
+        """[(unit price, units)] per listing, cheapest first, in the newest snapshot of the
+        item's feed, or None when it isn't listed there. The first call per feed parses that
+        snapshot, unless the load already did."""
+        if not self.latest(item):
+            return None
+        feed = self.feed[item]
+        if feed not in self._levels:
+            archive, house, parsed = self._raw[feed]
+            path = _snapshots(archive, feed, house)[-1]
+            by_item = {}
+            for _, i, q, price in parsed.get(path) or _listings(path, feed):
+                by_item.setdefault(i, []).append((price, q))
+            for v in by_item.values():
+                v.sort()
+            self._levels[feed] = by_item
+        return self._levels[feed].get(item)
 
     def book(self, item):
         """(listings, distinct price levels) in the newest snapshot of the item's feed, or None
@@ -239,20 +293,24 @@ def load_market(archive, house, items=None, cache_dir=None, feeds=FEEDS):
     m = Market()
     want = None if items is None else {str(i) for i in items}
     for feed in feeds:
-        for t, summary in _summaries(archive, feed, house, cache_dir):
+        m._raw[feed] = (archive, house, {})
+        for t, summary in _summaries(archive, feed, house, cache_dir, m._raw[feed][2]):
             m.newest = max(t, m.newest or t)
             m.newest_by_feed[feed] = max(t, m.newest_by_feed.get(feed, t))
             m.books[feed] = summary["book"]  # oldest first: the newest snapshot's book stays
             if summary["hours"] is not None:
                 m.pairs.append((t, summary["hours"], feed, {int(i): n for i, n in summary["gone"].items()
                                                             if want is None or i in want}))
-            prices = summary["prices"]
+            prices, depth5 = summary["prices"], summary["depth5"]
             if want is not None:
                 prices = {i: prices[i] for i in want & prices.keys()}
+                depth5 = {i: depth5[i] for i in want & depth5.keys()}
+            for i, v in depth5.items():
+                m.depth5.setdefault(int(i), []).append((t, v))
             for item, (price, qty) in ((int(i), v) for i, v in prices.items()):
                 m.series.setdefault(item, []).append((t, price, qty))
                 m.feed[item] = feed
-    for s in m.series.values():
+    for s in (*m.series.values(), *m.depth5.values()):
         s.sort()
     return m
 

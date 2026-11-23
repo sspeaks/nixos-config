@@ -1,7 +1,8 @@
 // Inventory dashboard and Market: local times, the Market index's sort and search, and the
 // price chart (drawChart), on a Commodity page and when a character page's row is clicked.
 // Data: <script id="details"> on each character page and <script id="commodity"> on each
-// Commodity page, written by dashboard.py.
+// Commodity page, written by dashboard.py, and market/markers.js (window.MARKET_MARKERS: the
+// event markers every Commodity page shares).
 // Item rows: {name, vendor, low, median, high, spd, a: [[minute, price, qty]], b: [[minute, price]]}.
 // Commodity: drawChart's d (see there).
 (function () {
@@ -142,9 +143,13 @@
     var M = { l: narrow ? 52 : 64, r: narrow ? 56 : 84, t: 10, b: 24 }, PH = narrow ? 170 : 200, QH = 80, SH = 80;
     var x = function (t) { return M.l + (t - t0) / Math.max(t1 - t0, 1) * (W - M.l - M.r); };
 
-    // One y-scale from the Alliance price and the vendor price; other lines are clipped above it.
+    // One y-scale from the Alliance price, the vendor price and the extra lines (those only up to
+    // twice the Alliance high, so one spike can't flatten it); Blackwater is clipped above it.
     var pmax = 0;
     a.forEach(function (p) { pmax = Math.max(pmax, p[1]); });
+    var extraMax = 0, extraCap = 2 * pmax;
+    lines.forEach(function (ln) { ln.pts.filter(inWin).forEach(function (p) { extraMax = Math.max(extraMax, Math.min(p[1], extraCap)); }); });
+    pmax = Math.max(pmax, extraMax);
     if (d.vendor) pmax = Math.max(pmax, d.vendor);
     var step = niceStep(pmax * 1.1, 4), ymax = Math.ceil(pmax * 1.1 / step) * step;
     var bwClipped = b.some(function (p) { return p[1] > ymax; });
@@ -325,6 +330,8 @@
   var chartHost = document.getElementById("chart");
   if (commodityEl && chartHost) {
     var cd = JSON.parse(commodityEl.textContent);
+    // Event markers shared by every page (market/markers.js), plus any of the page's own.
+    cd.markers = (cd.markers || []).concat(window.MARKET_MARKERS || []);
     if (cd.a.length < 2) {
       h("p", "empty", cd.a.length ? "Only one Alliance snapshot so far." : "No Alliance snapshots for this item.", chartHost);
     } else {

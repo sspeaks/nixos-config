@@ -30,6 +30,7 @@ import datetime as dt
 import functools
 import html
 import json
+import math
 import os
 import re
 import subprocess
@@ -41,6 +42,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.append(str(HERE.parent / "addon"))  # read_sv.py: beside this file on vidbox, in addon/ here
 from read_sv import parse  # noqa: E402
 
+import events  # noqa: E402
 import market  # noqa: E402
 import pricing  # noqa: E402
 
@@ -414,6 +416,72 @@ def _c_supply(d):
                     "In the latest snapshot. Price levels: distinct unit prices listed.")
 
 
+def _c_depth(d):
+    tiles = [_tile(f"{p['gold']}g", _m(round(p["price"])),
+                   f"only {pricing.money(p['listed'])} listed" if p["listed"] is not None else None)
+             for p in d["depth"]["prices"]]
+    if not tiles:
+        tiles = [_tile(f"{g}g", _m(None)) for g in market.DEPTH_GOLD]
+    return _section("Depth price", tiles,
+                    "Average unit price to buy that much gold's worth now, from the cheapest listing upward "
+                    "(no 5% skip). The 5g Depth price is also on the chart: when it pulls away from the list "
+                    "price, the cheap end of the book is thinning out.")
+
+
+LADDER_W, LADDER_H = 560, 220
+LADDER_M = {"l": 56, "r": 12, "t": 10, "b": 26}
+
+
+def _nice_step(span, n=4):
+    raw = max(span, 1) / n
+    mag = 10 ** math.floor(math.log10(raw))
+    return next(m * mag for m in (1, 2, 5, 10) if m * mag >= raw)
+
+
+def _ladder_svg(lad):
+    """Cumulative units (y) against unit price (x, 0 to the cap) as a step line."""
+    pts, cap = lad["points"], lad["cap"]
+    top = max(pts[-1][1], 1)
+    ystep, xstep = _nice_step(top), _nice_step(cap)
+    ymax = math.ceil(top / ystep) * ystep
+    l, r, t, b = LADDER_M["l"], LADDER_M["r"], LADDER_M["t"], LADDER_M["b"]
+    pw, ph = LADDER_W - l - r, LADDER_H - t - b
+    x = lambda p: l + p / cap * pw  # noqa: E731
+    y = lambda u: t + ph - u / ymax * ph  # noqa: E731
+    out = []
+    for i in range(0, int(ymax // ystep) + 1):
+        v = i * ystep
+        out.append(f'<line x1="{l}" x2="{l + pw}" y1="{y(v):.1f}" y2="{y(v):.1f}" class="grid-line"/>'
+                   f'<text x="{l - 6}" y="{y(v) + 4:.1f}" text-anchor="end">{_count(v)}</text>')
+    for i in range(0, int(cap // xstep) + 1):
+        v = i * xstep
+        anchor = "end" if x(v) > LADDER_W - 30 else "middle"  # keep the last label inside
+        out.append(f'<text x="{x(v):.1f}" y="{LADDER_H - 8}" text-anchor="{anchor}">{pricing.money(v) if v else 0}</text>')
+    path = [f"M{x(pts[0][0]):.1f},{y(0):.1f}"]
+    for price, cum in pts:
+        path.append(f"H{x(price):.1f}V{y(cum):.1f}")
+    path.append(f"H{x(cap):.1f}")
+    label = (f"Order book ladder: {pts[-1][1]:,} units listed up to {pricing.money(cap)}, "
+             f"from {pricing.money(pts[0][0])}")
+    return (f'<svg class="ladder" viewBox="0 0 {LADDER_W} {LADDER_H}" role="img" aria-label="{label}">'
+            + "".join(out) + f'<path class="ladder-line" d="{"".join(path)}"/></svg>')
+
+
+def _c_ladder(d):
+    lad = d["ladder"]
+    if not lad or not lad["points"]:
+        return ('<section><h2>Order book ladder</h2>'
+                '<p class="empty">Not listed in the latest snapshot.</p></section>')
+    note = (f"Units you could buy at or below each price, in the latest snapshot. Walls show as steep steps. "
+            f"The price axis stops at {market.LADDER_CAP}× the list price, so one silly ask can't flatten it")
+    if lad["above"]:
+        note += (f": {lad['above']:,} units listed above {pricing.money(lad['cap'])} "
+                 f"({market.LADDER_CAP}× the list price) are off the chart")
+    note += "."
+    return (f'<section><h2>Order book ladder</h2><div class="ladder-box">{_ladder_svg(lad)}</div>'
+            f'<p class="note">{note}</p></section>')
+
+
 def _rate(x):
     if x is None:
         return '<span class="muted">–</span>'
@@ -441,7 +509,35 @@ def _c_blackwater(d):
         "For comparison only. Net gap: Blackwater's net minus Alliance's, per unit, with the same deposit.")
 
 
-COMMODITY_SECTIONS = [_c_price, _c_chart, _c_supply, _c_demand, _c_blackwater]
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+
+def _profile(title, heads, values, needs):
+    """One profile as a one-row table (heads over % vs the item's median), or 'needs N more days'."""
+    if needs:
+        return f'<h3>{title}</h3><p class="muted">needs {needs} more days</p>'
+    if values is None:
+        return f'<h3>{title}</h3><p class="muted">no prices</p>'
+    return (f'<h3>{title}</h3><div class="scroll"><table class="profile"><thead><tr>'
+            + "".join(f"<th>{h}</th>" for h in heads) + "</tr></thead><tbody><tr>"
+            + "".join(f'<td class="num">{_pct(v)}</td>' for v in values) + "</tr></tbody></table></div>")
+
+
+def _c_movement(d):
+    m = d["movement"]
+    needs = m["days_needed"]
+    vol = (f'<span class="muted">needs {needs} more days</span>' if needs
+           else _m(None) if m["volatility"] is None else f'{m["volatility"] * 100:.1f}%')
+    extra = (_profile("Hour of day (Pacific)", [str(h) for h in range(24)], m["by_hour"], needs)
+             + _profile("Day of week (Pacific)", WEEKDAYS, m["by_weekday"], needs))
+    return _section("Movement", [_tile("Volatility", vol, "spread of hourly % changes, last 7 days")],
+                    "Volatility: the standard deviation of the list price's % change between snapshots one hour "
+                    "apart. Profiles: the median list price in each Pacific hour or weekday over the last 28 days, "
+                    "vs the median over all of them. Shown once the archive holds 14 days; with less they "
+                    "would mislead.", extra)
+
+
+COMMODITY_SECTIONS = [_c_price, _c_depth, _c_chart, _c_supply, _c_ladder, _c_demand, _c_blackwater, _c_movement]
 
 
 def _day_min(day):
@@ -475,7 +571,8 @@ def render_commodity(d):
             f'<p class="meta">Prices as of {_time(d["prices_as_of"])} · Alliance Market · item {d["item_id"]}</p>\n'
             + "\n".join(f(d) for f in COMMODITY_SECTIONS)
             + '\n<p class="foot">All figures are Alliance unless marked. Statistics only, not a Recommendation.</p>\n'
-            + _json_script("commodity", _chart_data(d)))
+            + _json_script("commodity", _chart_data(d))
+            + '\n<script src="../markers.js"></script>')  # the shared event markers (write_markers)
     return _page(f"{d['name']} · Market", body, 2)
 
 
@@ -485,10 +582,24 @@ def write_market(site, data, cache_dir=None):
     loaded = market.load(data, cache_dir)
     idx = market.index(data, loaded=loaded)
     root = Path(site) / "market"
+    write_markers(root, data, loaded)
     for r in idx["items"]:
         _write(root / str(r["item_id"]) / "index.html", render_commodity(market.commodity(loaded, r["item_id"])))
     _write(root / "index.html", render_market(idx))
     return len(idx["items"])
+
+
+def write_markers(root, data, loaded):
+    """<root>/markers.js: the chart's event markers (events.markers) over the whole Alliance
+    archive, one file every Commodity page loads, as window.MARKET_MARKERS = [{t: minute, title}].
+    dashboard.js draws those inside the shown range, with the page's own chart.markers."""
+    series = loaded.alliance.series.values()
+    found = []
+    if loaded.alliance.newest:
+        start = min(pts[0][0] for pts in series if pts)
+        found = events.markers(data, start, loaded.alliance.newest)
+    out = [{"t": _minute(m["t"]), "title": m["title"]} for m in found]
+    _write(root / "markers.js", "window.MARKET_MARKERS=" + json.dumps(out, separators=(",", ":")) + ";\n")
 
 
 def _write(path, text):
