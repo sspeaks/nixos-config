@@ -120,12 +120,18 @@ def _gone(prev, cur):
     return out
 
 
+# The summary cache's format. Bump it when a summary gains or changes a field, so entries
+# written by an older version are recomputed. Entries from before the field existed are
+# version 1 (the format they have).
+CACHE_VERSION = 1
+
+
 def _summarize(snapshot, prev_snapshot, feed, raw):
-    """{"prev", "hours", "prices": {item: [list price, units]}, "gone": {item: units sold}}
+    """{"v", "prev", "hours", "prices": {item: [list price, units]}, "gone": {item: units sold}}
     for one snapshot file; raw(path) returns a snapshot's listings."""
     listings = raw(snapshot)
     pair = prev_snapshot is not None and _stamp(snapshot) - _stamp(prev_snapshot) <= MAX_PAIR_GAP
-    return {"prev": prev_snapshot.name if prev_snapshot else None,
+    return {"v": CACHE_VERSION, "prev": prev_snapshot.name if prev_snapshot else None,
             "hours": (_stamp(snapshot) - _stamp(prev_snapshot)).total_seconds() / 3600 if pair else None,
             "prices": {str(i): list(v) for i, v in _list_prices(listings, feed).items()},
             "gone": {str(i): n for i, n in _gone(raw(prev_snapshot), listings).items()} if pair else {}}
@@ -149,7 +155,9 @@ def _summaries(archive, feed, house, cache_dir=None):
         summary = None
         if cached and cached.exists():
             summary = json.loads(gzip.decompress(cached.read_bytes()))
-            if summary["prev"] != (prev_snapshot.name if prev_snapshot else None):
+            if summary.get("v", 1) != CACHE_VERSION:
+                summary = None  # written in another format: recompute
+            elif summary["prev"] != (prev_snapshot.name if prev_snapshot else None):
                 summary = None  # a snapshot arrived late, in between: recompute
         if summary is None:
             summary = _summarize(snapshot, prev_snapshot, feed, raw)
@@ -191,11 +199,11 @@ class Market:
         return 24 * sum(g.get(item, 0) for _, g in pairs) / hours if hours else None
 
 
-def load_market(archive, house, items=None, cache_dir=None):
-    """One Market's history for `items` (all items if None), as a Market."""
+def load_market(archive, house, items=None, cache_dir=None, feeds=FEEDS):
+    """One Market's history for `items` (all items if None) in `feeds`, as a Market."""
     m = Market()
     want = None if items is None else {str(i) for i in items}
-    for feed in FEEDS:
+    for feed in feeds:
         for t, summary in _summaries(archive, feed, house, cache_dir):
             m.newest = max(t, m.newest or t)
             m.newest_by_feed[feed] = max(t, m.newest_by_feed.get(feed, t))
@@ -366,3 +374,23 @@ def price_bags(bags, archive, hold=None, today=None, cache_dir=None):
         row["suggestion"], row["reason"] = suggest(row, bag, history, hold, today)
         rows.append(row)
     return {"prices_as_of": iso(alliance.newest) if alliance.newest else None, "items": rows}
+
+
+# ---- vendor prices -------------------------------------------------------------------------
+# vendor/current.json.gz is written daily by collect.py's datamining job (every item's sell
+# price from the Blizzard item search). Static data: a stale file is still almost always right.
+
+def load_vendor_prices(archive):
+    """{item id: vendor sell price in copper} from the archive; {} when there's no file yet."""
+    path = Path(archive) / "vendor" / "current.json.gz"
+    if not path.exists():
+        return {}
+    return {int(k): v for k, v in json.load(gzip.open(path))["sell_price"].items()}
+
+
+def vendor_price(item_id, vendor_map, bag_sell=None):
+    """Vendor price for an item: the vendor map first, then the bag's sellCopper, else None
+    (unknown). 0 means the item can't be sold to a vendor ("no vendor price"), not unknown."""
+    if item_id in vendor_map:
+        return vendor_map[item_id]
+    return bag_sell

@@ -41,6 +41,41 @@
     el.textContent = fmtWhen(d) + " (" + ago(d) + ")";
   });
 
+  // Market index: sort on a column's data-v (click again to reverse; no value always last),
+  // and filter rows by name or item ID as you type.
+  var market = document.getElementById("market");
+  if (market) {
+    var body = market.tBodies[0], rows = Array.prototype.slice.call(body.rows);
+    var heads = market.tHead.rows[0].cells, q = document.getElementById("q"), shown = document.getElementById("shown");
+    Array.prototype.forEach.call(heads, function (th, col) {
+      th.querySelector("button").addEventListener("click", function () {
+        var dir = th.getAttribute("aria-sort") === "descending" ? 1 : -1;
+        if (th.getAttribute("aria-sort") === "none" && col === 0) dir = 1;  // names start A to Z
+        Array.prototype.forEach.call(heads, function (h) { h.setAttribute("aria-sort", "none"); });
+        th.setAttribute("aria-sort", dir > 0 ? "ascending" : "descending");
+        var key = function (r) { return r.cells[col].getAttribute("data-v"); };
+        rows.sort(function (a, b) {
+          var x = key(a), y = key(b);
+          if (x === "" || y === "") return (x === "") - (y === "");
+          if (col > 0) { x = +x; y = +y; }
+          return x < y ? -dir : x > y ? dir : 0;
+        });
+        rows.forEach(function (r) { body.appendChild(r); });
+      });
+    });
+    var filter = function () {
+      var t = q.value.trim().toLowerCase(), n = 0;
+      rows.forEach(function (r) {
+        var hit = !t || r.getAttribute("data-name").indexOf(t) >= 0 || r.getAttribute("data-id").indexOf(t) >= 0;
+        r.hidden = !hit;
+        if (hit) n++;
+      });
+      shown.textContent = t ? n + " of " + rows.length + " shown" : "";
+    };
+    q.addEventListener("input", filter);
+    filter();  // the browser may restore the box's text on back
+  }
+
   var dataEl = document.getElementById("details");
   if (!dataEl) return;
   var details = JSON.parse(dataEl.textContent);

@@ -11,6 +11,9 @@ Spec: .scratch/inventory-dashboard/spec.md (Pieces 2 and 3). Runs every minute o
      PC off or asleep: keep the last copy and carry on (not a failure).
   2. Price every character's bags with pricing.price_bags.
   3. Write the static site to <data>/inventory/site/ (index.html, <Character>/index.html).
+     When a price snapshot arrived since the Market was last built, also write the Market
+     section (market/index.html: every Commodity, from market.py). A save alone doesn't
+     rebuild it.
   4. If the pull reached the PC, push Prices.lua (the same Suggestions) into ForeverScribe's
      add-on folder for the tooltip. The PC side is addon/wowpc-gate.sh.
 
@@ -37,6 +40,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.append(str(HERE.parent / "addon"))  # read_sv.py: beside this file on vidbox, in addon/ here
 from read_sv import parse  # noqa: E402
 
+import market  # noqa: E402
 import pricing  # noqa: E402
 
 # The PC side is addon/wowpc-gate.sh, the forced command on vidbox's key: it only answers
@@ -221,17 +225,21 @@ def _page(title, body, depth):
 FOOT = ("Suggestions come from a fixed rule that has never been Backtested: a lean, not a Recommendation.")
 
 
+INDEX_NAV = '<nav><a href="market/">Market →</a></nav>'
+
+
 def render_index(inv):
     e = html.escape
     if not inv or not inv["characters"]:
-        body = ('<h1>Inventory</h1><p class="empty">No inventory yet. It appears after the next '
+        body = (f'{INDEX_NAV}<h1>Inventory</h1><p class="empty">No inventory yet. It appears after the next '
                 '<code>/reload</code> or logout in game, once the PC is on.</p>')
         return _page("Inventory", body, 0)
     rows = "".join(
         f'<tr><th scope="row"><a href="{e(c["name"])}/">{e(c["name"])}</a></th>'
         f'<td>{_time(c["saved_at"] or c["inventory_as_of"])}</td><td class="num">{pricing.money(c["total_net"])}</td></tr>'
         for c in inv["characters"])
-    body = f"""<h1>Inventory</h1>
+    body = f"""{INDEX_NAV}
+<h1>Inventory</h1>
 <p class="meta">Prices as of {_time(inv["prices_as_of"])} · Alliance Market</p>
 <div class="scroll"><table class="chars">
 <thead><tr><th scope="col">Character</th><th scope="col">Last save</th>
@@ -285,6 +293,68 @@ Net value: after the 5% cut and a 24h deposit (rate unverified). Click an item f
 {FOOT}</p>
 {_json_script("details", {f"r{n}": _detail(r) for n, r in enumerate(rows)})}"""
     return _page(f"{c['name']} · Inventory", body, 1)
+
+
+# ---- The Market section (market.py's data) ----------------------------------------------------
+SPARK_POINTS = 42  # the index's sparklines keep at most this many points (page size)
+
+
+def _thin(points):
+    """The last 7 days of points, thinned to at most SPARK_POINTS (the newest always kept)."""
+    if not points:
+        return points
+    end = _epoch_min(points[-1]["t"])
+    week = [p for p in points if _epoch_min(p["t"]) >= end - 7 * 1440]
+    step = -(-len(week) // SPARK_POINTS)
+    return week[::-1][::step][::-1]
+
+
+def _sortable(v, text):
+    """A cell dashboard.js sorts on data-v (empty: no value, always last)."""
+    return f'<td class="num" data-v="{"" if v is None else v}">{text}</td>'
+
+
+def _market_row(r):
+    e = html.escape
+    lp, t, ch7 = r["list_price"], r["turnover"], r["change_7d"]
+    return (f'<tr data-name="{e(r["name"].lower())}" data-id="{r["item_id"]}">'
+            f'<th scope="row" data-v="{e(r["name"].lower())}"><a href="{r["item_id"]}/">{e(r["name"])}</a></th>'
+            + _sortable(lp, pricing.money(lp) if lp is not None else '<span class="muted">sold out</span>')
+            + _sortable(r["change_24h"], _pct(r["change_24h"]))
+            + _sortable(ch7, _pct(ch7))
+            + _sortable(None if t is None else round(t), f"{pricing.money(t)}/day" if t is not None else _pct(None))
+            + f'<td class="sparkcell" data-v="{"" if ch7 is None else ch7}">{_spark(_thin(r["series"]))}</td></tr>')
+
+
+MARKET_COLS = (("Item", ""), ("List price", "num"), ("24h", "num"), ("7d", "num"), ("Turnover", "num"),
+               ("7 days", ""))
+
+
+def render_market(idx):
+    items = idx["items"]
+    head = "".join(f'<th scope="col" class="{c}" aria-sort="{"descending" if n == "Turnover" else "none"}">'
+                   f'<button type="button" class="sort">{n}</button></th>' for n, c in MARKET_COLS)
+    table = ('<p class="empty">No Commodity snapshots yet.</p>' if not items else
+             f'<div class="scroll"><table class="market" id="market"><thead><tr>{head}</tr></thead><tbody>'
+             + "".join(_market_row(r) for r in items) + "</tbody></table></div>")
+    body = f"""<nav><a href="../">← Inventory</a></nav>
+<h1>Market</h1>
+<p class="meta">Prices as of {_time(idx["prices_as_of"])} · Alliance Market · {len(items)} Commodities</p>
+<p class="search"><label for="q">Search</label>
+<input type="search" id="q" placeholder="Name or item ID" autocomplete="off" spellcheck="false">
+<span class="muted" id="shown" aria-live="polite"></span></p>
+{table}
+<p class="foot">List price: Alliance, after skipping the cheapest 5% of listed units. Turnover: sold per day
+over the last 7 days (includes possible Sweeps) × list price. 24h, 7d: change in list price; the 7 days
+column sorts by 7d change. Statistics only, not a Recommendation.</p>"""
+    return _page("Market", body, 1)
+
+
+def write_market(site, data, cache_dir=None):
+    """Write <site>/market/index.html from the archive. Returns the number of Commodities."""
+    idx = market.index(data, cache_dir=cache_dir)
+    _write(Path(site) / "market" / "index.html", render_market(idx))
+    return len(idx["items"])
 
 
 def _write(path, text):
@@ -416,6 +486,7 @@ def run(data, ssh, hold=None, today=None, now=None):
     inv_dir = data / "inventory"
     lua = inv_dir / "ForeverScribe.lua"
     state_file = inv_dir / "check.json"
+    market_page = inv_dir / "site" / "market" / "index.html"
     state = _load_state(state_file)
     snapshot = newest_snapshot(data)
     failed, pulled, mtime = None, None, None
@@ -435,7 +506,8 @@ def run(data, ssh, hold=None, today=None, now=None):
         return 1
     new_save = online and mtime != state.get("sv_mtime")
     if (ssh and not failed and not new_save and snapshot == state.get("built")
-            and not (online and snapshot != state.get("pushed")) and (inv_dir / "site" / "index.html").exists()):
+            and not (online and snapshot != state.get("pushed")) and (inv_dir / "site" / "index.html").exists()
+            and market_page.exists()):
         print("no change")
         return 0
     if online:
@@ -453,6 +525,13 @@ def run(data, ssh, hold=None, today=None, now=None):
                         cache_dir=data / "pricing-cache")
     write_site(inv_dir / "site", inv)
     state["built"] = snapshot
+    # The Market changes only with a new snapshot, so a save alone stays fast. Its own state key:
+    # "built" is set on every full run. --no-pull (no ssh) is the by-hand rebuild: always build.
+    if not ssh or snapshot != state.get("market_built") or not market_page.exists():
+        started = time.monotonic()
+        n = write_market(inv_dir / "site", data, cache_dir=data / "pricing-cache")
+        state["market_built"] = snapshot
+        print(f"market: {n} Commodities in {time.monotonic() - started:.1f}s")
     if pulled == "pulled":
         state["sv_mtime"] = mtime
         if inv:  # PC on: refresh the tooltip's prices too

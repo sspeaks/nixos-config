@@ -10,7 +10,7 @@ Usage:
   collect.py news       # Wowhead Forever RSS + Blizzard staff-post tracker + full text of
                         # changed Forever staff topics (run hourly)
   collect.py daily      # TSM CSVs
-  collect.py datamining # Forever-range item and recipe data; saves only what changed (run daily)
+  collect.py datamining # Forever-range item and recipe data, plus every item's vendor price; saves only what changed (run daily)
 
 Env / files:
   WOWF_DATA_DIR   archive root (default ~/wow-forever-data)
@@ -484,9 +484,74 @@ def datamining_snapshot(auth):
     return {"build": build, "items": items, "recipes": recipes, "hidden_items": hidden}
 
 
+# ---- vendor prices ----------------------------------------------------------------------------
+# Every item's vendor sell price, from the same item search over all IDs (about 18 pages a day).
+# Kept apart from datamining/ so the full item records stay limited to the Forever range.
+# Research: .scratch/market-dashboard/vendor-prices-research.md.
+
+VENDOR_DIR = "vendor"
+SEARCH_PAGE = 1000
+
+
+def vendor_prices(auth):
+    """(build, {"<id>": sell price in copper}) for every item the search finds. Pages by id,
+    since pageCount is capped; a short page is the last one."""
+    prices, build, lo = {}, None, 1
+    while True:
+        _, headers, page = static_get(
+            f"/data/wow/search/item?id=[{lo},]&orderby=id&_pageSize={SEARCH_PAGE}&_page=1", auth)
+        build = build or {k.lower(): v for k, v in headers.items()}.get("battlenet-namespace")
+        res = page.get("results", [])
+        for x in res:
+            prices[str(x["data"]["id"])] = x["data"].get("sell_price", 0)
+        if len(res) < SEARCH_PAGE:
+            return build, prices
+        lo = res[-1]["data"]["id"] + 1
+
+
+def save_vendor(build, prices, stamp):
+    """Rewrite vendor/current.json.gz only when the build or a price changed; log price changes
+    (including added and removed items, as None) to vendor/changes/<stamp>.json.gz. Returns a
+    one-line summary."""
+    base = DATA / VENDOR_DIR
+    cur = base / "current.json.gz"
+    old = json.loads(gzip.open(cur).read()) if cur.exists() else None
+    old_prices = old["sell_price"] if old else {}
+    changes = {k: [old_prices.get(k), prices.get(k)] for k in old_prices.keys() | prices.keys()
+               if old_prices.get(k) != prices.get(k)}
+    if old and not changes and old.get("build") == build:
+        return f"no change ({len(prices)} items, build {build})"
+    if old and changes:
+        write_gz(base / "changes" / f"{stamp}.json.gz", json.dumps(changes, sort_keys=True).encode())
+    body = {"build": build, "stamp": stamp, "sell_price": prices}
+    write_gz(cur, json.dumps(body, sort_keys=True).encode())
+    if not old:
+        return f"saved ({len(prices)} items, build {build})"
+    return f"{len(changes)} price changes ({len(prices)} items, build {old.get('build')} -> {build})"
+
+
 def datamining():
-    stamp = utc_stamp()
-    new = datamining_snapshot(f"Bearer {token()}")
+    """The daily static-data job: the datamining watch and the vendor price map. Each saves on its
+    own; a failure in one is logged and re-raised only after the other has run."""
+    stamp, auth = utc_stamp(), f"Bearer {token()}"
+    error = None
+    for name, job in (("datamining", save_datamining), ("vendor", save_vendor_prices)):
+        try:
+            job(stamp, auth)
+        except Exception as e:
+            log(f"{name}: FAILED: {e!r}")
+            error = error or e
+    if error:
+        raise error
+
+
+def save_vendor_prices(stamp, auth):
+    build, prices = vendor_prices(auth)
+    log(f"vendor: {save_vendor(build, prices, stamp)}")
+
+
+def save_datamining(stamp, auth):
+    new = datamining_snapshot(auth)
     base = DATA / DM_DIR
     cur = base / "current.json.gz"
     summary = (f"build {new['build']}, {len(new['items'])} items >= {FOREVER_ITEM_MIN}, "
