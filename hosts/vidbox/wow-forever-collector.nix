@@ -76,6 +76,9 @@ let
 
   mkService = mode: description: {
     inherit description;
+    # A deploy must not kill a run in progress (that fires OnFailure and a false alert);
+    # the next timer tick picks up the new code.
+    restartIfChanged = false;
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
     unitConfig.OnFailure = onFailure;
@@ -123,6 +126,7 @@ in
 
   systemd.services."wow-forever-alert@" = {
     description = "WoW Forever: push a failure alert for %i";
+    restartIfChanged = false; # see mkService
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
     # At most one alert per job an hour: the inventory job retries every minute, and a broken
@@ -144,6 +148,7 @@ in
 
   systemd.services.wow-forever-digest = {
     description = "WoW Forever: write the news digest with Claude when one is due";
+    restartIfChanged = false; # see mkService
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
     unitConfig.OnFailure = onFailure;
@@ -183,6 +188,7 @@ in
 
   systemd.services.wow-forever-remind = {
     description = "WoW Forever: push today's dated reminders";
+    restartIfChanged = false; # see mkService
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
     unitConfig.OnFailure = onFailure;
@@ -215,6 +221,7 @@ in
 
   systemd.services.wow-forever-inventory = {
     description = "WoW Forever: pull the player's bags from the PC and write the inventory dashboard";
+    restartIfChanged = false; # see mkService
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
     unitConfig.OnFailure = onFailure;

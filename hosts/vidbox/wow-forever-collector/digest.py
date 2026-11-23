@@ -38,6 +38,8 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import market
+
 DATA = Path(os.environ.get("WOWF_DATA_DIR") or Path.home() / "wow-forever-data")
 _cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
 SECRETS = Path(
@@ -218,13 +220,8 @@ def topic_changes(since):
 
 
 def names():
-    files = sorted((DATA / "tsm" / "realm-pvp-alliance").glob("*.csv.gz"))
-    out = {}
-    if files:
-        for line in gzip.open(files[-1], "rt").read().splitlines()[1:]:
-            i, n = line.split(",")[:2]
-            out[int(i)] = n
-    return out
+    """{item id: name} from the newest TSM realm CSV (one reader for the digest and the Market)."""
+    return market.names(DATA)
 
 
 def book(f):
