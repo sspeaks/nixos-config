@@ -17,17 +17,16 @@ copper; times are UTC.
 """
 import bisect
 import csv
+import dataclasses
 import datetime as dt
 import functools
 import gzip
 import math
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pricing
 
 TSM_SCOPE = "realm-pvp-alliance"
-PACIFIC = ZoneInfo("America/Los_Angeles")  # the player's day: daily sold-per-day bars
 MOVEMENT_MIN_DAYS = 14    # Movement figures stay hidden until the archive is this old (spec)
 VOLATILITY_DAYS = 7       # hourly % changes over this many days
 PROFILE_DAYS = 28         # hour-of-day and day-of-week profiles over this many days
@@ -70,24 +69,19 @@ class Loaded:
                                               feeds=("commodities",))
         self.tsm = tsm(archive)
         self.vendor = pricing.load_vendor_prices(archive)
-        self._daily = None
         a = self.alliance
-        self.spd = a.sold_per_day_all(a.newest, "commodities") if a.newest else {}  # 7-day sold per day
+        # {item: sold per day over the last 7 days}, every Commodity at once
+        self.sold_per_day = a.sold_per_day_all(a.newest, "commodities") if a.newest else {}
         self.start = min((s[0][0] for s in a.series.values()), default=None)  # the archive's oldest snapshot
+        self._by_day = None
 
     def daily(self, item):
         """[(Pacific date, units sold per day that day)] for days with a snapshot pair, oldest
-        first, from the same pairs as pricing.Market.sold_per_day."""
-        if self._daily is None:  # one pass over every pair, shared by all items' pages
-            self._hours, self._daily = {}, {}
-            for t, hours, _, gone in self.alliance.pairs:
-                day = t.astimezone(PACIFIC).date()
-                self._hours[day] = self._hours.get(day, 0) + hours
-                for i, n in gone.items():
-                    per = self._daily.setdefault(i, {})
-                    per[day] = per.get(day, 0) + n
-        sold = self._daily.get(item, {})
-        return [(day, 24 * sold.get(day, 0) / h) for day, h in sorted(self._hours.items()) if h]
+        first (pricing.Market.sold_per_day_by, grouped by Pacific day)."""
+        if self._by_day is None:  # one pass over every pair, shared by all items' pages
+            days = self.alliance.sold_per_day_by("commodities", lambda t: t.astimezone(pricing.PACIFIC).date())
+            self._by_day = sorted((day, rates) for day, (hours, rates) in days.items() if hours)
+        return [(day, rates.get(item, 0)) for day, rates in self._by_day]
 
     def name(self, item):
         return (self.tsm.get(item) or {}).get("name") or f"item {item}"
@@ -106,29 +100,24 @@ def index(archive, cache_dir=None, loaded=None):
     docstring). Turnover = 7-day sold per day x the current list price (GLOSSARY).
     loaded: a Loaded to reuse instead of reading the archive again."""
     loaded = loaded or load(archive, cache_dir)
-    m = loaded.alliance
-    end = m.newest
+    alliance = loaded.alliance
     rows = []
-    for item, history in m.series.items():
-        now = m.latest(item)
-        spd = loaded.spd.get(item)
-        row = {"item_id": item, "name": loaded.name(item), "list_price": None,
-               "change_24h": None, "change_7d": None, "sold_per_day": spd, "turnover": None,
-               "series": pricing._points(history)}
-        if now:
-            row["list_price"] = now[1]
-            row["change_24h"] = pricing._change(history, dt.timedelta(days=1))
-            row["change_7d"] = pricing._change(history, dt.timedelta(days=7))
-            if spd is not None:
-                row["turnover"] = spd * now[1]
-        rows.append(row)
+    for item, history in alliance.series.items():
+        figures = pricing.price_figures(history, alliance.latest(item))
+        sold = loaded.sold_per_day.get(item)
+        list_price = figures["list_price"]
+        rows.append({"item_id": item, "name": loaded.name(item), "list_price": list_price,
+                     "change_24h": figures["change_24h"], "change_7d": figures["change_7d"],
+                     "sold_per_day": sold,
+                     "turnover": sold * list_price if sold is not None and list_price is not None else None,
+                     "series": pricing.points(history)})
     rows.sort(key=_rank)
-    return {"prices_as_of": pricing.iso(end) if end else None, "items": rows}
+    return {"prices_as_of": pricing.iso(alliance.newest) if alliance.newest else None, "items": rows}
 
 
 # ---- One Commodity's page ---------------------------------------------------------------------
 # commodity() returns one dict per page, in sections. Each section is built by its own function
-# (_price, _supply, _demand, _blackwater) from one shared context, so a new section is a new
+# (_price, _supply, _demand, _blackwater) from one shared _Item, so a new section is a new
 # function and a new key. "series" holds the chart's data; "chart" holds extras the chart draws
 # without knowing what they are: extra price-panel lines and this item's own event markers (the
 # markers every page shares, events.py, go in one market/markers.js instead: dashboard.write_markers).
@@ -154,51 +143,53 @@ def commodity(loaded, item):
     Figures are None without data. A sold-out item (not in the newest snapshot) has none of
     the "now" figures but keeps its history."""
     a = loaded.alliance
-    ctx = {"item": item, "loaded": loaded, "history": a.series.get(item, []), "now": a.latest(item),
-           "vendor": pricing.vendor_price(item, loaded.vendor)}
+    it = _Item(item, loaded, a.series.get(item, []), a.latest(item), pricing.vendor_price(item, loaded.vendor))
     return {"item_id": item, "name": loaded.name(item),
             "prices_as_of": pricing.iso(a.newest) if a.newest else None,
-            "price": _price(ctx),
-            "supply": _supply(ctx),
-            "depth": _depth(ctx),
-            "ladder": _ladder(ctx),
-            "demand": _demand(ctx),
-            "blackwater": _blackwater(ctx),
-            "movement": _movement(ctx),
-            "series": {"alliance": ctx["history"], "blackwater": loaded.blackwater.series.get(item, [])},
-            "chart": {"lines": [_depth_line(ctx)], "markers": []}}
+            "price": _price(it),
+            "supply": _supply(it),
+            "depth": _depth(it),
+            "ladder": _ladder(it),
+            "demand": _demand(it),
+            "blackwater": _blackwater(it),
+            "movement": _movement(it),
+            "series": {"alliance": it.history, "blackwater": loaded.blackwater.series.get(item, [])},
+            "chart": {"lines": [_depth_line_chart(it)], "markers": []}}
 
 
-def _price(ctx):
-    history, now, vendor = ctx["history"], ctx["now"], ctx["vendor"]
-    t = ctx["loaded"].tsm.get(ctx["item"])
-    p = {"list_price": None, "change_24h": None, "change_7d": None, "low_7d": None, "median_7d": None,
-         "high_7d": None, "vendor_price": vendor, "net": None, "deposit_known": vendor is not None,
-         "tsm": {"market_value": t["market_value"], "historical": t["historical"]} if t else None}
-    if now:
-        week = pricing._window(history, now[0], 7)
-        p.update(list_price=now[1], net=pricing.net_value(now[1], vendor),
-                 change_24h=pricing._change(history, dt.timedelta(days=1)),
-                 change_7d=pricing._change(history, dt.timedelta(days=7)),
-                 low_7d=min(week), median_7d=pricing._median(week), high_7d=max(week))
-    return p
+@dataclasses.dataclass(frozen=True)
+class _Item:
+    """What every section of one Commodity's page reads."""
+    item: int
+    loaded: Loaded
+    history: list   # [(time, list price, units)] on Alliance, oldest first
+    now: tuple      # Market.latest(): (time, list price, units), or None when sold out
+    vendor: int     # vendor price: None unknown, 0 can't be vendored
 
 
-def _supply(ctx):
-    book = ctx["loaded"].alliance.book(ctx["item"])
-    return {"units": ctx["now"][2] if ctx["now"] else None,
+def _price(it):
+    t = it.loaded.tsm.get(it.item)
+    return {**pricing.price_figures(it.history, it.now), "vendor_price": it.vendor,
+            "net": pricing.net_value(it.now[1], it.vendor) if it.now else None,
+            "deposit_known": it.vendor is not None,
+            "tsm": {"market_value": t["market_value"], "historical": t["historical"]} if t else None}
+
+
+def _supply(it):
+    book = it.loaded.alliance.book(it.item)
+    return {"units": it.now[2] if it.now else None,
             "listings": book[0] if book else None, "levels": book[1] if book else None}
 
 
 DEPTH_GOLD = (1, 5, 20, 100)  # the Depth price amounts on the page, in gold
 
 
-def _depth(ctx):
+def _depth(it):
     """Depth price at each DEPTH_GOLD amount in the newest snapshot (pricing.depth_price)."""
-    levels = ctx["loaded"].alliance.levels(ctx["item"]) or []
+    levels = it.loaded.alliance.levels(it.item) or []
     prices = []
     for gold in DEPTH_GOLD if levels else ():
-        price, listed = pricing.depth_price(levels, gold * 10_000)
+        price, listed = pricing.depth_price(levels, gold * pricing.GOLD)
         prices.append({"gold": gold, "price": price, "listed": listed})
     return {"prices": prices}
 
@@ -206,14 +197,14 @@ def _depth(ctx):
 LADDER_CAP = 3  # the ladder's price axis stops at 3x the list price, so one silly ask can't flatten it
 
 
-def _ladder(ctx):
+def _ladder(it):
     """The order book ladder now: {"points": [(unit price, cumulative units)] per price level up
     to "cap" (LADDER_CAP x the list price), "above": units listed above the cap}, or None when
     the item isn't listed."""
-    levels = ctx["loaded"].alliance.levels(ctx["item"])
-    if not levels or not ctx["now"]:
+    levels = it.loaded.alliance.levels(it.item)
+    if not levels or not it.now:
         return None
-    cap = LADDER_CAP * ctx["now"][1]
+    cap = LADDER_CAP * it.now[1]
     points, units = [], 0
     for price, q in levels:
         if price > cap:
@@ -223,36 +214,35 @@ def _ladder(ctx):
             points[-1] = (price, units)
         else:
             points.append((price, units))
-    return {"points": points, "cap": cap, "above": ctx["now"][2] - units}
+    return {"points": points, "cap": cap, "above": it.now[2] - units}
 
 
-def _depth_line(ctx):
-    """The chart's 5g Depth price line, from every snapshot (pricing's summary cache)."""
-    return {"key": "depth5", "label": "5g Depth price",
-            "points": ctx["loaded"].alliance.depth5.get(ctx["item"], [])}
+def _depth_line_chart(it):
+    """The chart's Depth price line (pricing.DEPTH_LINE_GOLD), from every snapshot (pricing's
+    summary cache)."""
+    return {"key": pricing.DEPTH_LINE_KEY, "label": pricing.DEPTH_LINE_LABEL,
+            "points": it.loaded.alliance.depth_line.get(it.item, [])}
 
 
-def _demand(ctx):
+def _demand(it):
     """Sold per day over the last 7 days (the shared function; includes possible Sweeps until
     edge ticket 40), Days of supply = units listed now / sold per day, and daily bars."""
-    loaded, now = ctx["loaded"], ctx["now"]
-    m = loaded.alliance
-    spd = loaded.spd.get(ctx["item"])
-    return {"sold_per_day": spd,
-            "days_of_supply": now[2] / spd if now and spd else None,
-            "daily": loaded.daily(ctx["item"])}
+    sold = it.loaded.sold_per_day.get(it.item)
+    return {"sold_per_day": sold,
+            "days_of_supply": it.now[2] / sold if it.now and sold else None,
+            "daily": it.loaded.daily(it.item)}
 
 
-def _blackwater(ctx):
+def _blackwater(it):
     """Blackwater's list price now, its net after its 15% cut, and that net's gap over
     Alliance's (both with the same deposit)."""
-    bw = ctx["loaded"].blackwater.latest(ctx["item"])
+    bw = it.loaded.blackwater.latest(it.item)
     out = {"list_price": None, "net": None, "gap": None, "gap_pct": None}
     if bw:
         out["list_price"] = bw[1]
-        out["net"] = pricing.net_value(bw[1], ctx["vendor"], pricing.BLACKWATER)
-        if ctx["now"]:
-            ours = pricing.net_value(ctx["now"][1], ctx["vendor"])
+        out["net"] = pricing.net_value(bw[1], it.vendor, pricing.BLACKWATER)
+        if it.now:
+            ours = pricing.net_value(it.now[1], it.vendor)
             out["gap"] = out["net"] - ours
             out["gap_pct"] = out["net"] / ours - 1 if ours > 0 else None
     return out
@@ -260,18 +250,18 @@ def _blackwater(ctx):
 
 @functools.lru_cache(maxsize=8192)  # every item shares the same few hundred snapshot times
 def _pacific(t):
-    local = t.astimezone(PACIFIC)
+    local = t.astimezone(pricing.PACIFIC)
     return local.hour, local.weekday()
 
 
-def _movement(ctx):
+def _movement(it):
     """Volatility: the population standard deviation of hourly % changes in the list price,
     over snapshot pairs one hour apart whose later snapshot is in the last 7 days.
     Profiles: the median list price per Pacific hour (and per Pacific weekday) over the last
     28 days, as a fraction above or below the median over those days; None for an hour or day
     without a price. All None, with days_needed > 0, until the archive (its oldest Alliance
     snapshot) is 14 days old: with less, they would mislead."""
-    loaded, history = ctx["loaded"], ctx["history"]
+    loaded, history = it.loaded, it.history
     end = loaded.alliance.newest
     out = {"days_needed": MOVEMENT_MIN_DAYS, "volatility": None, "by_hour": None, "by_weekday": None}
     if end is None:
@@ -295,9 +285,9 @@ def _movement(ctx):
         hours[h].append(p)
         days[d].append(p)
         prices.append(p)
-    overall = pricing._median(prices)
+    overall = pricing.median(prices)
     if overall:
         def rel(xs):
-            return pricing._median(xs) / overall - 1 if xs else None
+            return pricing.median(xs) / overall - 1 if xs else None
         out["by_hour"], out["by_weekday"] = [rel(x) for x in hours], [rel(x) for x in days]
     return out

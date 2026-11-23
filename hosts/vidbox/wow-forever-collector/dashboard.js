@@ -325,7 +325,8 @@
     return true;
   }
 
-  // Commodity page (market/<id>/): the chart with 24h / 7d / All toggles, default 7d.
+  // Commodity page (market/<id>/): the chart with 24h / 7d / All toggles. Every page opens on 7d
+  // (spec): the choice isn't remembered.
   var commodityEl = document.getElementById("commodity");
   var chartHost = document.getElementById("chart");
   if (commodityEl && chartHost) {
@@ -336,7 +337,6 @@
       h("p", "empty", cd.a.length ? "Only one Alliance snapshot so far." : "No Alliance snapshots for this item.", chartHost);
     } else {
       var RANGES = [["24h", 1440], ["7d", 7 * 1440], ["All", null]], current = 7 * 1440;
-      try { var saved = sessionStorage.getItem("market-range"); if (saved) current = saved === "all" ? null : +saved; } catch (e) { /* none */ }
       var bar = h("div", "range", null, chartHost);
       bar.setAttribute("role", "group");
       bar.setAttribute("aria-label", "Time range");
@@ -346,7 +346,6 @@
         btn.type = "button";
         btn.addEventListener("click", function () {
           current = r[1];
-          try { sessionStorage.setItem("market-range", current == null ? "all" : String(current)); } catch (e) { /* none */ }
           draw();
         });
         return btn;

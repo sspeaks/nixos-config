@@ -368,7 +368,7 @@ def _tile(label, value, sub=None):
     return f'<div class="tile"><span class="label">{label}</span><span class="value">{value}</span>{sub}</div>'
 
 
-def _m(c):
+def _money(c):
     return '<span class="muted">–</span>' if c is None else pricing.money(c)
 
 
@@ -390,14 +390,14 @@ def _c_price(d):
     note = "List price: after skipping the cheapest 5% of listed units. Net value: per unit, after the 5% cut"
     note += " and a 24h deposit." if p["deposit_known"] else "; the 24h deposit is left out (no vendor price known)."
     return _section("Price", [
-        _tile("List price", _m(p["list_price"]) if p["list_price"] is not None else '<span class="muted">sold out</span>',
+        _tile("List price", _money(p["list_price"]) if p["list_price"] is not None else '<span class="muted">sold out</span>',
               changes),
-        _tile("7-day low", _m(p["low_7d"])), _tile("7-day median", _m(p["median_7d"])),
-        _tile("7-day high", _m(p["high_7d"])),
+        _tile("7-day low", _money(p["low_7d"])), _tile("7-day median", _money(p["median_7d"])),
+        _tile("7-day high", _money(p["high_7d"])),
         _tile("Vendor price", _vendor_text(p["vendor_price"])),
-        _tile("Net value", _m(p["net"])),
-        _tile("TSM market value", _m(t.get("market_value")), "TSM, for reference"),
-        _tile("TSM historical", _m(t.get("historical")), "TSM, for reference")], note)
+        _tile("Net value", _money(p["net"])),
+        _tile("TSM market value", _money(t.get("market_value")), "TSM, for reference"),
+        _tile("TSM historical", _money(t.get("historical")), "TSM, for reference")], note)
 
 
 def _c_chart(d):
@@ -417,15 +417,15 @@ def _c_supply(d):
 
 
 def _c_depth(d):
-    tiles = [_tile(f"{p['gold']}g", _m(round(p["price"])),
+    tiles = [_tile(f"{p['gold']}g", _money(round(p["price"])),
                    f"only {pricing.money(p['listed'])} listed" if p["listed"] is not None else None)
              for p in d["depth"]["prices"]]
     if not tiles:
-        tiles = [_tile(f"{g}g", _m(None)) for g in market.DEPTH_GOLD]
+        tiles = [_tile(f"{g}g", _money(None)) for g in market.DEPTH_GOLD]
     return _section("Depth price", tiles,
                     "Average unit price to buy that much gold's worth now, from the cheapest listing upward "
-                    "(no 5% skip). The 5g Depth price is also on the chart: when it pulls away from the list "
-                    "price, the cheap end of the book is thinning out.")
+                    f"(no 5% skip). The {pricing.DEPTH_LINE_GOLD}g Depth price is also on the chart: when it "
+                    "pulls away from the list price, the cheap end of the book is thinning out.")
 
 
 LADDER_W, LADDER_H = 560, 220
@@ -438,9 +438,9 @@ def _nice_step(span, n=4):
     return next(m * mag for m in (1, 2, 5, 10) if m * mag >= raw)
 
 
-def _ladder_svg(lad):
+def _ladder_svg(ladder):
     """Cumulative units (y) against unit price (x, 0 to the cap) as a step line."""
-    pts, cap = lad["points"], lad["cap"]
+    pts, cap = ladder["points"], ladder["cap"]
     top = max(pts[-1][1], 1)
     ystep, xstep = _nice_step(top), _nice_step(cap)
     ymax = math.ceil(top / ystep) * ystep
@@ -468,17 +468,17 @@ def _ladder_svg(lad):
 
 
 def _c_ladder(d):
-    lad = d["ladder"]
-    if not lad or not lad["points"]:
+    ladder = d["ladder"]
+    if not ladder or not ladder["points"]:
         return ('<section><h2>Order book ladder</h2>'
                 '<p class="empty">Not listed in the latest snapshot.</p></section>')
     note = (f"Units you could buy at or below each price, in the latest snapshot. Walls show as steep steps. "
             f"The price axis stops at {market.LADDER_CAP}× the list price, so one silly ask can't flatten it")
-    if lad["above"]:
-        note += (f": {lad['above']:,} units listed above {pricing.money(lad['cap'])} "
+    if ladder["above"]:
+        note += (f": {ladder['above']:,} units listed above {pricing.money(ladder['cap'])} "
                  f"({market.LADDER_CAP}× the list price) are off the chart")
     note += "."
-    return (f'<section><h2>Order book ladder</h2><div class="ladder-box">{_ladder_svg(lad)}</div>'
+    return (f'<section><h2>Order book ladder</h2><div class="ladder-box">{_ladder_svg(ladder)}</div>'
             f'<p class="note">{note}</p></section>')
 
 
@@ -490,21 +490,24 @@ def _rate(x):
 
 def _c_demand(d):
     m = d["demand"]
+    supply = _rate(m["days_of_supply"])
+    if m["sold_per_day"] == 0 and d["supply"]["units"]:
+        supply = '<span class="muted">no sales in 7 days</span>'
     return _section("Demand", [_tile("Sold per day", _rate(m["sold_per_day"]), "last 7 days"),
-                               _tile("Days of supply", _rate(m["days_of_supply"]), "units listed ÷ sold per day")],
+                               _tile("Days of supply", supply, "units listed ÷ sold per day")],
                     f"Sold per day counts units leaving the cheap end of the book between hourly snapshots; "
                     f"it {SWEEPS_NOTE}. Daily bars on the chart use Pacific days.")
 
 
 def _c_blackwater(d):
     b = d["blackwater"]
-    gap = _m(b["gap"])
+    gap = _money(b["gap"])
     if b["gap"] is not None and b["gap"] > 0:
         gap = "+" + gap
     return _section("Blackwater", [
-        _tile("Blackwater list price", _m(b["list_price"]) if b["list_price"] is not None
+        _tile("Blackwater list price", _money(b["list_price"]) if b["list_price"] is not None
               else '<span class="muted">not listed</span>'),
-        _tile("Blackwater net", _m(b["net"]), "after its 15% cut"),
+        _tile("Blackwater net", _money(b["net"]), "after its 15% cut"),
         _tile("Net gap", gap, None if b["gap_pct"] is None else f"{_pct(b['gap_pct'])} vs Alliance net")],
         "For comparison only. Net gap: Blackwater's net minus Alliance's, per unit, with the same deposit.")
 
@@ -527,7 +530,7 @@ def _c_movement(d):
     m = d["movement"]
     needs = m["days_needed"]
     vol = (f'<span class="muted">needs {needs} more days</span>' if needs
-           else _m(None) if m["volatility"] is None else f'{m["volatility"] * 100:.1f}%')
+           else _money(None) if m["volatility"] is None else f'{m["volatility"] * 100:.1f}%')
     extra = (_profile("Hour of day (Pacific)", [str(h) for h in range(24)], m["by_hour"], needs)
              + _profile("Day of week (Pacific)", WEEKDAYS, m["by_weekday"], needs))
     return _section("Movement", [_tile("Volatility", vol, "spread of hourly % changes, last 7 days")],
@@ -541,7 +544,7 @@ COMMODITY_SECTIONS = [_c_price, _c_depth, _c_chart, _c_supply, _c_ladder, _c_dem
 
 
 def _day_min(day):
-    return int(dt.datetime.combine(day, dt.time(), market.PACIFIC).timestamp() // 60)
+    return int(dt.datetime.combine(day, dt.time(), pricing.PACIFIC).timestamp() // 60)
 
 
 @functools.lru_cache(maxsize=8192)  # every page shares the same few hundred snapshot times
@@ -551,18 +554,19 @@ def _minute(t):
 
 def _chart_data(d):
     """What dashboard.js's chart draws: compact [minute, ...] arrays. sold: [[day start, next
-    day start, sold per day]] (Pacific days); lines: extra price-panel lines; markers: events."""
+    day start, sold per day]] (Pacific days); lines: extra price-panel lines; markers: events.
+    vendor: the vendor price as is; 0 (can't be vendored) and None (unknown) both draw no vendor
+    line, and the Price section's Vendor price tile says which it is."""
     s, c = d["series"], d["chart"]
-    em = _minute
-    vendor = d["price"]["vendor_price"]
-    return {"name": d["name"], "vendor": vendor or None,
-            "a": [[em(t), p, q] for t, p, q in s["alliance"]],
-            "b": [[em(t), p] for t, p, _ in s["blackwater"]],
+    minute = _minute
+    return {"name": d["name"], "vendor": d["price"]["vendor_price"],
+            "a": [[minute(t), p, q] for t, p, q in s["alliance"]],
+            "b": [[minute(t), p] for t, p, _ in s["blackwater"]],
             "sold": [[_day_min(day), _day_min(day + dt.timedelta(days=1)), round(v, 2)]
                      for day, v in d["demand"]["daily"]],
-            "lines": [{"key": ln["key"], "label": ln["label"], "pts": [[em(t), p] for t, p in ln["points"]]}
+            "lines": [{"key": ln["key"], "label": ln["label"], "pts": [[minute(t), p] for t, p in ln["points"]]}
                       for ln in c["lines"]],
-            "markers": [{"t": em(m["t"]), "title": m["title"]} for m in c["markers"]]}
+            "markers": [{"t": minute(m["t"]), "title": m["title"]} for m in c["markers"]]}
 
 
 def render_commodity(d):
@@ -593,11 +597,7 @@ def write_markers(root, data, loaded):
     """<root>/markers.js: the chart's event markers (events.markers) over the whole Alliance
     archive, one file every Commodity page loads, as window.MARKET_MARKERS = [{t: minute, title}].
     dashboard.js draws those inside the shown range, with the page's own chart.markers."""
-    series = loaded.alliance.series.values()
-    found = []
-    if loaded.alliance.newest:
-        start = min(pts[0][0] for pts in series if pts)
-        found = events.markers(data, start, loaded.alliance.newest)
+    found = events.markers(data, loaded.start, loaded.alliance.newest) if loaded.alliance.newest else []
     out = [{"t": _minute(m["t"]), "title": m["title"]} for m in found]
     _write(root / "markers.js", "window.MARKET_MARKERS=" + json.dumps(out, separators=(",", ":")) + ";\n")
 
@@ -707,6 +707,14 @@ def newest_snapshot(data):
     return max(names, default=None)
 
 
+def newest_market_snapshots(data):
+    """The newest Commodity snapshot's file name per Market (Alliance, Blackwater), joined as
+    one string for check.json: what the Market pages are built from. None without any."""
+    newest = [max((f.name for f in (Path(data) / "blizzard" / "commodities" / f"house-{h}").glob("*/*/*/*.json.gz")),
+                  default="") for h in (pricing.ALLIANCE, pricing.BLACKWATER)]
+    return " ".join(newest) if any(newest) else None
+
+
 def _load_state(path):
     try:
         return json.loads(path.read_text())
@@ -770,12 +778,14 @@ def run(data, ssh, hold=None, today=None, now=None):
                         cache_dir=data / "pricing-cache")
     write_site(inv_dir / "site", inv)
     state["built"] = snapshot
-    # The Market changes only with a new snapshot, so a save alone stays fast. Its own state key:
-    # "built" is set on every full run. --no-pull (no ssh) is the by-hand rebuild: always build.
-    if not ssh or snapshot != state.get("market_built") or not market_page.exists():
+    # The Market changes only with a new Alliance or Blackwater Commodity snapshot, so a save (or
+    # an auctions-feed snapshot) alone stays fast. Its own state key: "built" is set on every full
+    # run. --no-pull (no ssh) is the by-hand rebuild: always build.
+    market_snapshots = newest_market_snapshots(data)
+    if not ssh or market_snapshots != state.get("market_built") or not market_page.exists():
         started = time.monotonic()
         n = write_market(inv_dir / "site", data, cache_dir=data / "pricing-cache")
-        state["market_built"] = snapshot
+        state["market_built"] = market_snapshots
         print(f"market: {n} Commodities in {time.monotonic() - started:.1f}s")
     if pulled == "pulled":
         state["sv_mtime"] = mtime

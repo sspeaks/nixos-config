@@ -21,10 +21,13 @@ import gzip
 import json
 import math
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pipe_list
 
 ALLIANCE, BLACKWATER = 110, 116
+GOLD = 10_000  # copper
+PACIFIC = ZoneInfo("America/Los_Angeles")  # the player's day (daily bars, profiles, markers)
 FEEDS = ("commodities", "auctions")  # commodities: unit_price per stack; auctions: buyout per listing
 # Commodities: skip the cheapest 5% of listed units (lone low posts). The add-on's
 # AuctionatorFill.lua does the same; both are tested on addon/test/skip-5pct-vectors.json.
@@ -144,24 +147,28 @@ def _gone(prev, cur):
 # version 1 (the format they have). 2: "book" (listings and price levels per item).
 # 3: "depth5" (the 5g Depth price per Commodity).
 CACHE_VERSION = 3
-DEPTH_LINE_BUDGET = 50_000  # the chart's Depth price line: 5g
+# The chart's Depth price line: the Depth price of this much gold in every snapshot. The cache
+# key and the chart's label follow it; changing it needs a CACHE_VERSION bump.
+DEPTH_LINE_GOLD = 5
+DEPTH_LINE_KEY = f"depth{DEPTH_LINE_GOLD}"
+DEPTH_LINE_LABEL = f"{DEPTH_LINE_GOLD}g Depth price"
 
 
-def _depth_line(listings, feed):
-    """{item: 5g Depth price, rounded to the copper} for a commodities snapshot; {} otherwise."""
+def _depth_line_prices(listings, feed):
+    """{item: DEPTH_LINE_GOLD Depth price, rounded to the copper} for a commodities snapshot;
+    {} otherwise."""
     if feed != "commodities":
         return {}
     books = {}
     for _, item, q, price in listings:
         books.setdefault(item, []).append((price, q))
-    return {i: round(depth_price(b, DEPTH_LINE_BUDGET)[0]) for i, b in books.items()}
+    return {i: round(depth_price(b, DEPTH_LINE_GOLD * GOLD)[0]) for i, b in books.items()}
 
 
 def _summarize(snapshot, prev_snapshot, feed, raw):
     """{"v", "prev", "hours", "prices": {item: [list price, units]}, "gone": {item: units sold},
-    "book": {item: [listings, price levels]}, "depth5": {item: 5g Depth price}} for one
-    snapshot file; raw(path) returns a
-    snapshot's listings."""
+    "book": {item: [listings, price levels]}, DEPTH_LINE_KEY: {item: that Depth price}} for one
+    snapshot file; raw(path) returns a snapshot's listings."""
     listings = raw(snapshot)
     pair = prev_snapshot is not None and _stamp(snapshot) - _stamp(prev_snapshot) <= MAX_PAIR_GAP
     return {"v": CACHE_VERSION, "prev": prev_snapshot.name if prev_snapshot else None,
@@ -169,7 +176,7 @@ def _summarize(snapshot, prev_snapshot, feed, raw):
             "prices": {str(i): list(v) for i, v in _list_prices(listings, feed).items()},
             "gone": {str(i): n for i, n in _gone(raw(prev_snapshot), listings).items()} if pair else {},
             "book": {str(i): v for i, v in _book(listings).items()},
-            "depth5": {str(i): v for i, v in _depth_line(listings, feed).items()}}
+            DEPTH_LINE_KEY: {str(i): v for i, v in _depth_line_prices(listings, feed).items()}}
 
 
 def _book(listings):
@@ -182,7 +189,7 @@ def _book(listings):
 
 
 def _summaries(archive, feed, house, cache_dir=None, loaded=None):
-    """Yield (time, summary) per snapshot, oldest first. With cache_dir, each snapshot's
+    """Yield (snapshot path, summary) per snapshot, oldest first. With cache_dir, each snapshot's
     summary is kept there, so a later run parses only new snapshots. loaded: a dict that
     keeps the last snapshots' parsed listings {path: listings}, for the caller to reuse."""
     loaded = {} if loaded is None else loaded
@@ -211,7 +218,7 @@ def _summaries(archive, feed, house, cache_dir=None, loaded=None):
                 tmp = cached.with_name(cached.name + ".part")
                 tmp.write_bytes(gzip.compress(json.dumps(summary).encode()))
                 tmp.replace(cached)
-        yield _stamp(snapshot), summary
+        yield snapshot, summary
         prev_snapshot = snapshot
 
 
@@ -223,26 +230,30 @@ class Market:
     feed: {item: feed}; newest: time of the newest snapshot or None
     newest_by_feed: {feed: time of that feed's newest snapshot}
     books: {feed: {"<item>": [listings, price levels]} in that feed's newest snapshot}
-    depth5: {item: [(time, 5g Depth price)] oldest first} (Commodities)"""
+    depth_line: {item: [(time, DEPTH_LINE_GOLD Depth price)] oldest first} (Commodities)"""
 
     def __init__(self):
         self.series, self.pairs, self.feed, self.newest, self.newest_by_feed = {}, [], {}, None, {}
-        self.books, self.depth5 = {}, {}
-        self._raw = {}     # {feed: (archive, house, {path: listings} parsed during the load)}
-        self._levels = {}  # {feed: {item: [(unit price, units)]}}, built on first use
+        self.books, self.depth_line = {}, {}
+        self._newest_path = {}  # {feed: path of the newest snapshot the load read}
+        self._parsed = {}       # {feed: {path: listings} parsed during the load}
+        self._levels = {}       # {feed: {item: [(unit price, units)]}}, built on first use
 
     def levels(self, item):
         """[(unit price, units)] per listing, cheapest first, in the newest snapshot of the
-        item's feed, or None when it isn't listed there. The first call per feed parses that
-        snapshot, unless the load already did."""
+        item's feed (the one the load read, so it agrees with latest() and book()), or None when
+        it isn't listed there. The first call per feed parses that snapshot, unless the load
+        already did."""
         if not self.latest(item):
             return None
         feed = self.feed[item]
         if feed not in self._levels:
-            archive, house, parsed = self._raw[feed]
-            path = _snapshots(archive, feed, house)[-1]
+            path = self._newest_path[feed]
+            listings = self._parsed[feed].get(path)
+            if listings is None:
+                listings = _listings(path, feed)
             by_item = {}
-            for _, i, q, price in parsed.get(path) or _listings(path, feed):
+            for _, i, q, price in listings:
                 by_item.setdefault(i, []).append((price, q))
             for v in by_item.values():
                 v.sort()
@@ -265,27 +276,33 @@ class Market:
             return s[-1]
         return None
 
-    def sold_per_day(self, item, end, days=SOLD_WINDOW_DAYS):
-        """Units per day leaving the bottom of the book over (end - days, end], or None
-        without a pair of consecutive snapshots in that window."""
-        feed = self.feed.get(item)
-        pairs = [(h, g) for t, h, f, g in self.pairs
-                 if f == feed and end - dt.timedelta(days=days) < t <= end]
-        hours = sum(h for h, _ in pairs)
-        return 24 * sum(g.get(item, 0) for _, g in pairs) / hours if hours else None
+    def sold_per_day_by(self, feed, group):
+        """{key: (paired hours, {item: units sold per day})} over `feed`'s pairs of consecutive
+        snapshots, grouped by key = group(the pair's later time); a None key leaves the pair out.
+        Items that sold nothing in a group are absent from it. Every sold-per-day figure is
+        counted here."""
+        totals = {}
+        for t, hours, f, gone in self.pairs:
+            key = group(t) if f == feed else None
+            if key is None:
+                continue
+            h, units = totals.get(key, (0, {}))
+            for i, n in gone.items():
+                units[i] = units.get(i, 0) + n
+            totals[key] = (h + hours, units)
+        return {k: (h, {i: 24 * n / h for i, n in units.items()} if h else {}) for k, (h, units) in totals.items()}
 
     def sold_per_day_all(self, end, feed, days=SOLD_WINDOW_DAYS):
-        """{item: sold_per_day(item, end, days)} for every item of `feed`, in one pass over the
-        pairs (the same figures; for building pages for every item)."""
-        pairs = [(h, g) for t, h, f, g in self.pairs if f == feed and end - dt.timedelta(days=days) < t <= end]
-        hours = sum(h for h, _ in pairs)
-        if not hours:
-            return {i: None for i, f in self.feed.items() if f == feed}
-        units = {}
-        for _, g in pairs:
-            for i, n in g.items():
-                units[i] = units.get(i, 0) + n
-        return {i: 24 * units.get(i, 0) / hours for i, f in self.feed.items() if f == feed}
+        """{item: units per day leaving the bottom of the book over (end - days, end]} for every
+        item of `feed`; None without a pair of consecutive snapshots in that window."""
+        start = end - dt.timedelta(days=days)
+        hours, rates = self.sold_per_day_by(feed, lambda t: True if start < t <= end else None).get(True, (0, {}))
+        return {i: (rates.get(i, 0) if hours else None) for i, f in self.feed.items() if f == feed}
+
+    def sold_per_day(self, item, end, days=SOLD_WINDOW_DAYS):
+        """One item's sold_per_day_all figure (None for an item this Market hasn't seen)."""
+        feed = self.feed.get(item)
+        return self.sold_per_day_all(end, feed, days).get(item) if feed else None
 
 
 def load_market(archive, house, items=None, cache_dir=None, feeds=FEEDS):
@@ -293,24 +310,26 @@ def load_market(archive, house, items=None, cache_dir=None, feeds=FEEDS):
     m = Market()
     want = None if items is None else {str(i) for i in items}
     for feed in feeds:
-        m._raw[feed] = (archive, house, {})
-        for t, summary in _summaries(archive, feed, house, cache_dir, m._raw[feed][2]):
+        m._parsed[feed] = {}
+        for path, summary in _summaries(archive, feed, house, cache_dir, m._parsed[feed]):
+            t = _stamp(path)
+            m._newest_path[feed] = path  # oldest first: the newest stays
             m.newest = max(t, m.newest or t)
             m.newest_by_feed[feed] = max(t, m.newest_by_feed.get(feed, t))
             m.books[feed] = summary["book"]  # oldest first: the newest snapshot's book stays
             if summary["hours"] is not None:
                 m.pairs.append((t, summary["hours"], feed, {int(i): n for i, n in summary["gone"].items()
                                                             if want is None or i in want}))
-            prices, depth5 = summary["prices"], summary["depth5"]
+            prices, depth_line = summary["prices"], summary[DEPTH_LINE_KEY]
             if want is not None:
                 prices = {i: prices[i] for i in want & prices.keys()}
-                depth5 = {i: depth5[i] for i in want & depth5.keys()}
-            for i, v in depth5.items():
-                m.depth5.setdefault(int(i), []).append((t, v))
+                depth_line = {i: depth_line[i] for i in want & depth_line.keys()}
+            for i, v in depth_line.items():
+                m.depth_line.setdefault(int(i), []).append((t, v))
             for item, (price, qty) in ((int(i), v) for i, v in prices.items()):
                 m.series.setdefault(item, []).append((t, price, qty))
                 m.feed[item] = feed
-    for s in (*m.series.values(), *m.depth5.values()):
+    for s in (*m.series.values(), *m.depth_line.values()):
         s.sort()
     return m
 
@@ -360,7 +379,7 @@ def _window(series, end, days):
     return [p for t, p, _ in series if end - dt.timedelta(days=days) < t <= end]
 
 
-def _median(xs):
+def median(xs):
     xs = sorted(xs)
     if not xs:
         return None
@@ -368,7 +387,8 @@ def _median(xs):
     return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
 
 
-def _points(series):
+def points(series):
+    """A series [(time, price, units)] as JSON-ready [{"t", "price", "qty"}]."""
     return [{"t": iso(t), "price": p, "qty": q} for t, p, q in series]
 
 
@@ -385,11 +405,23 @@ def money(c):
     return sign + " ".join(parts)
 
 
+def price_figures(history, now):
+    """{"list_price", "change_24h", "change_7d" (fractions), "low_7d", "median_7d", "high_7d"}
+    for a series and its Market.latest() point; all None when now is None (not listed)."""
+    out = dict.fromkeys(("list_price", "change_24h", "change_7d", "low_7d", "median_7d", "high_7d"))
+    if now:
+        week = _window(history, now[0], 7)
+        out.update(list_price=now[1], change_24h=_change(history, dt.timedelta(days=1)),
+                   change_7d=_change(history, dt.timedelta(days=7)),
+                   low_7d=min(week), median_7d=median(week), high_7d=max(week))
+    return out
+
+
 def _weekly_trend(series):
     """This week's median over the previous week's, minus 1; None without both weeks."""
     end = series[-1][0]
-    this = _median(_window(series, end, 7))
-    prev = _median(_window(series, end - dt.timedelta(days=7), 7))
+    this = median(_window(series, end, 7))
+    prev = median(_window(series, end - dt.timedelta(days=7), 7))
     return this / prev - 1 if this and prev else None
 
 
@@ -451,22 +483,15 @@ def price_bags(bags, archive, hold=None, today=None, cache_dir=None):
         tradable = not (bag.get("bound") or bag.get("quest"))
         history = alliance.series.get(item_id, []) if tradable else []
         now = alliance.latest(item_id) if tradable else None
-        row = {"item_id": item_id, "count": bag.get("count", 1), "vendor_price": vendor, "list_price": None,
-               "net": None, "total_net": None, "change_24h": None, "change_7d": None,
-               "low_7d": None, "median_7d": None, "high_7d": None, "sold_per_day": None, "bw_badge": None,
+        row = {"item_id": item_id, "count": bag.get("count", 1), "vendor_price": vendor,
+               **price_figures(history, now), "net": None, "total_net": None, "sold_per_day": None, "bw_badge": None,
                "commodity": alliance.feed.get(item_id) == "commodities",
-               "series": {"alliance": _points(history),
-                          "blackwater": _points(blackwater.series.get(item_id, []))}}
+               "series": {"alliance": points(history),
+                          "blackwater": points(blackwater.series.get(item_id, []))}}
         if now:
-            end = now[0]
-            row["list_price"] = now[1]
             row["net"] = net_value(row["list_price"], vendor)
             row["total_net"] = row["net"] * row["count"]
-            row["change_24h"] = _change(history, dt.timedelta(days=1))
-            row["change_7d"] = _change(history, dt.timedelta(days=7))
-            week = _window(history, end, 7)
-            row["low_7d"], row["median_7d"], row["high_7d"] = min(week), _median(week), max(week)
-            row["sold_per_day"] = alliance.sold_per_day(item_id, end)
+            row["sold_per_day"] = alliance.sold_per_day(item_id, now[0])
             row["bw_badge"] = _bw_badge(row["net"], now, blackwater.latest(item_id), vendor)
         row["suggestion"], row["reason"] = suggest(row, bag, history, hold, today)
         rows.append(row)

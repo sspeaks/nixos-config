@@ -1,6 +1,7 @@
 """Event markers for the Commodity chart: one shared list for every Commodity page.
 
-Spec: .scratch/market-dashboard/spec.md (Chart -> Event markers). Stdlib only; times are UTC.
+Spec: .scratch/market-dashboard/spec.md (Chart -> Event markers). Stdlib and pricing only; times
+are UTC.
 
     markers(archive, start, end) -> [{"t": datetime, "kind", "title"}], oldest first, only
     those with start <= t <= end. Kinds:
@@ -14,10 +15,10 @@ import datetime as dt
 import gzip
 import json
 from pathlib import Path
-from zoneinfo import ZoneInfo
+
+from pricing import PACIFIC
 
 UTC = dt.timezone.utc
-PACIFIC = ZoneInfo("America/Los_Angeles")
 # The US weekly reset, fixed in UTC (07:00 Pacific in winter, 08:00 in summer). The player chose
 # 15:00 UTC (ticket 04's comments); edge ticket 36's "08:00 Pacific" is not used.
 RESET_WEEKDAY = 1  # Tuesday
