@@ -1,11 +1,10 @@
 # Dated reminders pushed to the player's ntfy topic by remind.py (08:00 Pacific on the date).
 # Format: YYYY-MM-DD | title | body. Lines starting with # are ignored. Edit, then deploy.
 2026-11-26 | Wayfinder: simulator hand-check opens | Run /wayfinder next: "Hand-check the simulator on real archive days" is takeable from today.
-2026-11-30 | Dec 9 buy 1 of 3 today | Staged buy: re-run backtest/dec9-buy-check/depth.py on a fresh archive copy. Buy only where Depth price <= 110% of its 7-day low, cheaper Market. Write it in trades.md before placing.
-2026-12-03 | Dec 9 buy 2 of 3 today | Staged buy: re-run depth.py. Buy only where Depth price <= 110% of its 7-day low. Log in trades.md first. Max 50% of gold at risk.
-2026-12-06 | Dec 9 buy 3 of 3 today | Last staged buy: re-run depth.py. Buy only where Depth price <= 110% of its 7-day low. Log in trades.md first.
+2026-11-30 | Dec 9 buy 1 of 3 today | Staged buy, 15g: Demonsage 3.7g, Marefoil 3.7g, fire inputs 3g, 1 Death Lotus. Re-run backtest/dec9-buy-check/depth.py on a fresh archive copy. Buy only where Depth price <= 110% of its 7-day low, cheaper Market. Write it in trades.md before placing.
+2026-12-03 | Dec 9 buy 2 of 3 today | Staged buy, 15g: Demonsage 3.7g, Marefoil 3.7g, fire inputs 3g, 1 Death Lotus if not yet 2. Re-run depth.py. Buy only where Depth price <= 110% of its 7-day low. Log in trades.md first. Max 50% of gold at risk.
+2026-12-06 | Dec 9 buy 3 of 3 today | Last staged buy, 15g: Demonsage 3.7g, Marefoil 3.7g, fire inputs 3g, Lotus only if still under 2. Herb money goes to fire inputs if the Natural flask recipe source is still unknown. Re-run depth.py. Buy only where Depth price <= 110% of its 7-day low. Log in trades.md first.
 2026-12-09 | Raids unlock today | In-game checks for Dec 9: note the exact unlock time, whether Malleable Essence of Nature shows on the Market, and any disenchant results. Start selling Dec 9 positions at cost + 30% on Alliance.
 2026-12-21 | Dec 9 positions: 2 days left | Herb/fire positions must be cleared by Dec 23. List anything still held.
-2026-12-23 | Clear Dec 9 positions today | Deadline for the herb/fire positions. Crafted mats (Mooncloth, Cured Rugged Hide, Legionite) have until Jan 6.
+2026-12-23 | Clear Dec 9 positions today | Deadline for every Dec 9 position (herbs, fire inputs, Death Lotus).
 2027-01-05 | Holdout ended: dataset ticket opens | Run /wayfinder next: "Build a local price-history dataset" is takeable. The backtests and go/no-go follow.
-2027-01-06 | Clear crafted-mat positions today | Deadline for Mooncloth, Cured Rugged Hide and Legionite from the Dec 9 plan.
