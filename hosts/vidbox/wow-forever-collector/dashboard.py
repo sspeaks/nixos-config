@@ -12,7 +12,7 @@ Spec: .scratch/inventory-dashboard/spec.md (Pieces 2 and 3). Runs every minute o
   2. Price every character's bags with pricing.price_bags.
   3. Write the static site to <data>/inventory/site/ (index.html, <Character>/index.html,
      trades/index.html: the trades as Positions, pnl.py, from the saved fills, the trade log
-     vendored beside this file and <data>/plans/).
+     the trade-plan skill copies to <data>/trades.md, and <data>/plans/).
      When a price snapshot arrived since the Market was last built, also write the Market
      section (market/index.html: every Commodity; market/<item id>/index.html: one Commodity
      page each; both from market.py), and the trade plan (plan.py: <data>/plans/), all from
@@ -131,12 +131,13 @@ def inventory(sv_text, archive, hold=None, today=None, cache_dir=None, log=None,
     "summary", "prices_as_of"}, "position_rows": [priced open Position items not in any bag]},
     characters by name, rows by total net value (unpriced last). A character's saved_at is its
     last save (logout or /reload); None in saves from before the add-on recorded it.
-    log: the trade log's rows (default: pnl.load_log()); now: epoch, for the week's figures."""
+    log: the trade log's rows (default: pnl.load_log(archive), <archive>/trades.md); now: epoch,
+    for the week's figures."""
     db = parse(sv_text).get("ForeverScribeDB") or {}
     chars = [(c.get("name") or key, c, _rows(c.get("slots")))
              for key, c in sorted((db.get("bags") or {}).items())]
     entries = [r for _, _, rows in chars for r in rows]
-    ps = pnl.positions(db.get("trades") or [], pnl.load_log() if log is None else log, pnl.plan_reader(archive))
+    ps = pnl.positions(db.get("trades") or [], pnl.load_log(archive) if log is None else log, pnl.plan_reader(archive))
     in_bags = {r["item_id"] for r in entries}
     held = [{"item_id": p["item"], "count": p["held"], "vendor_price": 0, "bound": False, "quest": False,
              "name": p["name"], "color": None}
@@ -525,11 +526,9 @@ def _dipped_strip(p):
     head = '<section class="dipped" aria-labelledby="dipped"><h2 id="dipped">Dipped now</h2>'
     if not p["dips"]:
         return f'{head}<p class="note">Nothing dipped ({_plan_when(p)}).</p></section>'
-    e, sell_by = html.escape, plan.sell_by(p)
-    rows = "".join(f'<li><a href="{d["item"]}/">{e(d["name"])}</a>: buy ≤ {pricing.money(d["cap"])}, '
-                   f'list at {pricing.money(d["median"])}, sell by {sell_by} '
-                   f'<span class="muted">(now {pricing.money(d["now"])}, {plan.under(d)})</span></li>'
-                   for d in p["dips"][:plan.DIPS_SHOWN])
+    e = html.escape
+    rows = "".join(f'<li><a href="{d["item"]}/">{e(d["name"])}</a>: {e(act)} <span class="muted">({e(now_)})</span></li>'
+                   for d in p["dips"][:plan.DIPS_SHOWN] for act, now_ in [plan.dip_row(d, p)])
     more = len(p["dips"]) - plan.DIPS_SHOWN
     more = f'<p class="note">{more} more dipped (badged below): /trade-plan for all {len(p["dips"])}.</p>' if more > 0 else ""
     return (f'{head}<ol>{rows}</ol>{more}<p class="note">Odds so far: {plan.odds_line(p["odds"])} '
@@ -790,10 +789,8 @@ def _c_dipped(d, p):
     dip = next((x for x in (p or {}).get("dips", []) if x["item"] == d["item_id"]), None)
     if dip is None:
         return ""
-    o = p["odds"]
-    odds = (_tile("Odds so far", f"{o['win']:.0%} won",
-                  f"{o['n']} past dips · {o['lose']:.0%} lost money · median {o['median']:+.0%}") if o["n"]
-            else _tile("Odds so far", _money(None), "No past dips judged yet."))
+    short = plan.odds_short(p["odds"])
+    odds = _tile("Odds so far", *short) if short else _tile("Odds so far", _money(None), plan.odds_line(p["odds"]))
     return _section("Dipped now", [
         _tile("Buy no dearer than", pricing.money(dip["cap"]),
               f"now {pricing.money(dip['now'])}, {plan.under(dip)} vs its 72h median"),
@@ -956,6 +953,15 @@ def newest_market_snapshots(data):
     return " ".join(newest) if any(newest) else None
 
 
+def trade_log_mtime(data):
+    """The trade log's modification time (ns) in the data dir, where the trade-plan skill copies
+    it (pnl.log_path), or None without one: a new copy rebuilds the site's Trades page."""
+    try:
+        return pnl.log_path(data).stat().st_mtime_ns
+    except OSError:
+        return None
+
+
 # What the site is built by: a deploy that changes any of these rebuilds the site and the Market
 # on the next run instead of waiting for the next snapshot.
 CODE_FILES = ("dashboard.py", "dashboard.css", "dashboard.js", "market.py", "pricing.py", "events.py", "plan.py", "pnl.py")
@@ -981,7 +987,8 @@ RETRY_FAILED = 3600  # seconds before a failed run with unchanged inputs is trie
 def run(data, ssh, hold=None, today=None, now=None):
     """One timer run (every minute). Asks the PC for the save's modification time, and does the
     full run (pull, price, write the site, push Prices.lua) only if the save changed since the
-    last pull or a price snapshot arrived since the last build or push. Returns the exit code:
+    last pull, a price snapshot arrived since the last build or push, or the trade log in the data
+    dir (<data>/trades.md, copied by the trade-plan skill) changed. Returns the exit code:
     0, or 1 if a call to the PC failed with the PC on.
 
     A failed run is recorded with its inputs (save time, newest snapshot). While they stay the
@@ -995,6 +1002,7 @@ def run(data, ssh, hold=None, today=None, now=None):
     market_page = inv_dir / "site" / "market" / "index.html"
     state = _load_state(state_file)
     snapshot = newest_snapshot(data)
+    log_mtime = trade_log_mtime(data)
     code = code_version()
     failed, pulled, mtime = None, None, None
     if ssh:
@@ -1004,7 +1012,7 @@ def run(data, ssh, hold=None, today=None, now=None):
             failed = e
             print(f"check FAILED: {e}", file=sys.stderr)
     online = isinstance(mtime, int)
-    inputs = {"sv_mtime": mtime if online else None, "snapshot": snapshot}
+    inputs = {"sv_mtime": mtime if online else None, "snapshot": snapshot, "log_mtime": log_mtime}
     last_fail = state.get("failed")
     if (ssh and mtime != "offline" and last_fail and last_fail["inputs"] == inputs
             and now - last_fail["at"] < RETRY_FAILED):
@@ -1012,7 +1020,7 @@ def run(data, ssh, hold=None, today=None, now=None):
               f"{last_fail['error']}", file=sys.stderr)
         return 1
     new_save = online and mtime != state.get("sv_mtime")
-    if (ssh and not failed and not new_save and snapshot == state.get("built")
+    if (ssh and not failed and not new_save and snapshot == state.get("built") and log_mtime == state.get("log_mtime")
             and not (online and snapshot != state.get("pushed")) and (inv_dir / "site" / "index.html").exists()
             and market_page.exists() and code == state.get("code")):
         print("no change")
@@ -1032,6 +1040,7 @@ def run(data, ssh, hold=None, today=None, now=None):
                         cache_dir=data / "pricing-cache")
     write_site(inv_dir / "site", inv)
     state["built"] = snapshot
+    state["log_mtime"] = log_mtime
     # The Market changes only with a new Alliance or Blackwater Commodity snapshot, so a save (or
     # an auctions-feed snapshot) alone stays fast. Its own state key: "built" is set on every full
     # run. --no-pull (no ssh) is the by-hand rebuild: always build.

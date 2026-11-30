@@ -6,7 +6,8 @@ Sizing). Money in copper, times in epoch seconds.
 Gold on hand can't say whether trading pays (questing, mining and repairs move it too), so this
 counts only what trades do, from the fills ForeverScribe records (ForeverScribeDB.trades, shapes
 in addon/ForeverScribe/Trades.lua) and, for fills from before it recorded any, the trade log
-(.scratch/wow-forever-ah-edge/trades.md).
+(.scratch/wow-forever-ah-edge/trades.md in the repo; <data>/trades.md on vidbox, copied there by
+the trade-plan skill: docs/adr/0002-the-trade-log-is-copied-to-vidbox.md).
 
 A Position (GLOSSARY) is every unit of one Commodity bought and not yet sold, at its blended
 average cost: a buy adds to the open Position of its Commodity (or opens one), a sale takes units
@@ -37,9 +38,12 @@ import pricing
 G = pricing.GOLD
 CUT_PCT = round(pricing.CUT[pricing.ALLIANCE] * 100)
 WIN_NET = plan.WIN_NET  # a win: net return of at least this (spec, Odds)
+HOLD = plan.HOLD * 3600  # seconds: a Position's sell-by is its first buy + this
 HERE = Path(__file__).resolve().parent
-# The trade log: vendored beside this file on vidbox, in the repo here.
-LOG_PATHS = (HERE / "trades.md", HERE.parent / ".scratch" / "wow-forever-ah-edge" / "trades.md")
+# The trade log: in the repo, where the trade-plan skill edits and commits it. Its step 6 copies
+# it into vidbox's data dir as <data>/trades.md, where the inventory job reads it (ADR 0002).
+REPO_LOG = HERE.parent / ".scratch" / "wow-forever-ah-edge" / "trades.md"
+LOG_NAME = "trades.md"
 
 
 def unit_value(list_price):
@@ -48,12 +52,15 @@ def unit_value(list_price):
     return (list_price * (100 - CUT_PCT) + 50) // 100
 
 
-def load_log():
-    """The trade log's rows (log_rows), or [] when it isn't there."""
-    for path in LOG_PATHS:
-        if path.exists():
-            return log_rows(path.read_text(encoding="utf-8"))
-    return []
+def log_path(data=None):
+    """Where the trade log is: <data>/trades.md given vidbox's data dir, else the repo's."""
+    return Path(data) / LOG_NAME if data is not None else REPO_LOG
+
+
+def load_log(data=None):
+    """The trade log's rows (log_rows) from log_path(data), or [] when it isn't there."""
+    path = log_path(data)
+    return log_rows(path.read_text(encoding="utf-8")) if path.exists() else []
 
 
 def plan_reader(data):
@@ -164,7 +171,7 @@ def _with_log(fills, log):
         if r["result"] is not None:
             at = max(_noon(r["sell_by"] or r["date"]), buy["at"] + 1)
             extra.append({"kind": "sold", "at": at, "name": r["commodity"], "quantity": r["qty"],
-                          "copper": buy["copper"] + r["result"]})
+                          "copper": buy["copper"] + r["result"], "logged": True})
     return sorted(fills + extra, key=lambda t: t["at"]), tags
 
 
@@ -194,25 +201,38 @@ def _strategy_from_plan(item, plan_):
 
 
 def _ending(p):
+    """still open; sold out at the deadline (the last sale at or after the sell-by, buy + HOLD);
+    sold at target (an earlier last sale at or above the target); else sold. A Position closed
+    only by a trade log Result has no known sale time or price: sold."""
     if p["closed"] is None:
         return "still open"
-    if p["target"] is None or p["last_list"] is None:
+    if p["last_sale"] is None:
         return "sold"
-    return "sold at target" if p["last_list"] >= p["target"] else "sold out at the deadline"
+    if p["closed"] >= p["sell_by"]:
+        return "sold out at the deadline"
+    return "sold at target" if p["target"] is not None and p["last_sale"] >= p["target"] else "sold"
+
+
+def _sale_price(t, last_list):
+    """A sale's unit price: the mail's gross over its units, else the last list price posted."""
+    if t.get("grossCopper") and t.get("quantity"):
+        return t["grossCopper"] // t["quantity"]
+    return last_list
 
 
 def positions(fills, log=(), plan_at=None):
     """Group fills (ForeverScribeDB.trades records, any order) and the trade log's rows
     (log_rows) into Positions, oldest first: {item, name, opened, closed (None while open),
     bought, held, cost, proceeds, deposits, net, ret (net / cost), strategy (dip / Dec 9 /
-    other), why, target (list price, copper), last_list, odds (the plan's, for a dip), ending
-    (sold at target / sold out at the deadline / still open; "sold" without a target)}. cost,
+    other), why, target (list price, copper), last_list, last_sale (unit price of the last sale),
+    sell_by (first buy + HOLD, epoch), odds (the plan's, for a dip), ending (_ending: still open /
+    sold out at the deadline / sold at target / sold)}. cost,
     net and ret are None when a buy's price is known nowhere.
 
     A Position takes its strategy and target from the logged row of its first buy; without one,
     from the plan as of that buy (plan_at(epoch) -> the newest plans/ plan at or before it, or
     None): a dip if the plan listed it as dipped (its median is the target), Dec 9 for a Dec 9
-    Commodity. Its ending compares the last list price posted before it closed with the target."""
+    Commodity."""
     fills, tags = _with_log(fills, list(log))
     out, open_ = [], []
     for t in fills:
@@ -227,7 +247,8 @@ def positions(fills, log=(), plan_at=None):
                     strategy, target = _strategy_from_plan(t.get("itemId"), plan_)
                 p = {"item": t.get("itemId"), "name": t.get("name"), "opened": t["at"], "closed": None,
                      "bought": 0, "held": 0, "cost": 0, "proceeds": 0, "deposits": 0, "strategy": strategy,
-                     "why": row.get("why"), "target": target, "last_list": None,
+                     "why": row.get("why"), "target": target, "last_list": None, "last_sale": None,
+                     "sell_by": t["at"] + HOLD,
                      "odds": (plan_ or {}).get("odds") if strategy == "dip" else None}
                 open_.append(p)
                 out.append(p)
@@ -247,6 +268,7 @@ def positions(fills, log=(), plan_at=None):
             p["last_list"] = unit or p["last_list"]
         elif kind == "sold":
             p["proceeds"] += _share(t.get("copper") or 0, t.get("quantity"), p["held"])
+            p["last_sale"] = None if t.get("logged") else _sale_price(t, p["last_list"])
             p["held"] -= t.get("quantity") or 0
             if p["held"] <= 0:
                 p["held"], p["closed"] = 0, t["at"]

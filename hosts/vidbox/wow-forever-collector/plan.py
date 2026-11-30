@@ -12,7 +12,11 @@ The 5g ceiling is the one choice made after looking: dips above it broke even in
 
 Odds: every past dip (one per item per DEDUPE) still at least PERSIST under its median 3-8h later
 (what a once-a-day login catches), judged by its median price on day 3 after the 5% cut. A dip
-wins at a net gain of WIN_NET or more. Recomputed each run.
+wins at a net gain of WIN_NET or more. Recomputed each run. A past dip must have met the price
+band and Turnover at its own time: its price then, and sold per day over the 7 days up to its
+snapshot (pricing.SOLD_WINDOW_DAYS; fewer days at the archive's start). Before 2026-11-29's code review it was judged on
+today's band and Turnover; on the vidbox archive as of Nov 29 20:26 PT that moved the odds from
+260 dips, 59% won, 32% lost, median +10% to 196 dips, 54% won, 35% lost, median +7%.
 
 Sizing (budget per Position, caps) stays in the trade-plan skill: it needs gold on hand and the
 trade log, which vidbox doesn't have.
@@ -86,24 +90,33 @@ def _outcome(line, t, p, med, end):
     return statistics.median(day3) * (1 - CUT) / p - 1, persisted
 
 
+def _qualifies(p, s):
+    """The dip rule's price band and Turnover, for a price and a Sold per day (None: none known)."""
+    return bool(s) and MIN_PRICE <= p < MAX_PRICE and s.central * p >= MIN_TURNOVER
+
+
 def _dips(m):
     """([(item, now, median, Sold)] dipped in the newest snapshot, [net return of each judged
-    past dip that persisted]) over the Commodities that qualify now (price band, Turnover)."""
-    sold = m.sold_per_day_all(m.newest, "commodities")
+    past dip that persisted]). Every dip, now or past, must qualify (price band, Turnover) at its
+    own time: its price then, and sold per day over the 7 days up to its snapshot."""
+    sold_at = {}
+
+    def sold(item, t):
+        if t not in sold_at:
+            sold_at[t] = m.sold_per_day_all(t, "commodities")
+        return sold_at[t].get(item)
+
     now, history = [], []
     for item, line in m.depth_line.items():
-        s = sold.get(item)
-        if not s or not line or not line[-1][1] or line[-1][0] != m.newest:
-            continue
-        px = line[-1][1]
-        if not (MIN_PRICE <= px < MAX_PRICE) or s.central * px < MIN_TURNOVER:
-            continue
         last = None
         for t, p in line:
-            if not p:
+            if not p or not (MIN_PRICE <= p < MAX_PRICE):
                 continue
             med = _median_before(line, t)
             if med is None or p > (1 - DIP) * med:
+                continue
+            s = sold(item, t)
+            if not _qualifies(p, s):
                 continue
             if t == m.newest:
                 now.append((item, p, med, s))
@@ -180,9 +193,6 @@ def money(c):
     return f"{g:.3f}g" if g < 1 else f"{g:.2f}g"
 
 
-_money = money
-
-
 def as_of(p):
     """The plan's snapshot time, Pacific."""
     return pricing.from_iso(p["as_of"]).astimezone(pricing.PACIFIC)
@@ -207,6 +217,22 @@ def odds_line(o):
         return "No past dips judged yet."
     return (f"{o['n']} past dips that were still there 3-8h later: {o['win']:.0%} made >= {WIN_NET:.0%}, "
             f"{o['lose']:.0%} lost money, median {o['median']:+.0%} after the cut.")
+
+
+def odds_short(o):
+    """The odds as a headline and its detail ("61% won", "244 past dips · 30% lost money · median
+    +12%"), or None when no past dip is judged yet."""
+    if not o["n"]:
+        return None
+    return f"{o['win']:.0%} won", f"{o['n']} past dips · {o['lose']:.0%} lost money · median {o['median']:+.0%}"
+
+
+def dip_row(d, p):
+    """A dip of plan p as the digest and the Market pages show it: (what to do, what it is now):
+    ("buy ≤ 85s, list at 1g, sell by Wed Dec 02", "now 70s, −30%"), money as pricing.money."""
+    m = pricing.money
+    return (f"buy ≤ {m(d['cap'])}, list at {m(d['median'])}, sell by {sell_by(p)}",
+            f"now {m(d['now'])}, {under(d)}")
 
 
 def _buy(levels, budget):
@@ -247,9 +273,9 @@ def markdown(p, budget=None):
             bought = ""
             if budget:
                 units, cost = _buy(d["levels_under_cap"], budget * G)
-                bought = f" {units} | {_money(cost)} |"
-            out.append(f"| {d['name']} | {d['item']} | {_money(d['now'])} ({under(d)}) | {_money(d['cap'])} | "
-                       f"{d['units_under_cap']} |{bought} {_money(d['median'])} | {sell_by} | "
+                bought = f" {units} | {money(cost)} |"
+            out.append(f"| {d['name']} | {d['item']} | {money(d['now'])} ({under(d)}) | {money(d['cap'])} | "
+                       f"{d['units_under_cap']} |{bought} {money(d['median'])} | {sell_by} | "
                        f"{d['sold_lower']:.0f}-{d['sold_central']:.0f} |")
         out.append("")
     today = local.date().isoformat()
@@ -262,9 +288,9 @@ def markdown(p, budget=None):
         if r["now"] is None:
             out.append(f"| {r['name']} | {r['market']} | not listed | | | |")
         elif r["low_7d"] is None:
-            out.append(f"| {r['name']} | {r['market']} | {_money(r['now'])} | no history | | |")
+            out.append(f"| {r['name']} | {r['market']} | {money(r['now'])} | no history | | |")
         else:
-            out.append(f"| {r['name']} | {r['market']} | {_money(r['now'])} | {_money(r['low_7d'])} | "
+            out.append(f"| {r['name']} | {r['market']} | {money(r['now'])} | {money(r['low_7d'])} | "
                        f"{r['ratio']:.2f} | {'yes' if r['passes'] else 'no'} |")
     return "\n".join(out) + "\n"
 

@@ -11,11 +11,14 @@ Usage:
   digest.py            # run if due
   digest.py --force    # run now as "manual"
   digest.py --inputs   # print the inputs file for the default window and exit (no Claude)
-  digest.py --try F    # run the real prompt on a saved inputs file F and print the digest
-                       # and its push text (no state, no save, no push); uses claude's own login
+  digest.py --try F [PLAN]
+                       # run the real prompt on a saved inputs file F and print the digest
+                       # and its push text (no state, no save, no push); uses claude's own login.
+                       # PLAN, a plan.json: the push's dip line (without it, the push has none)
 
 The digest's "Dipped now" section is the trade plan's (plans/latest.json, plan.py), put into the
 inputs and from there into the digest as is, after the Calls: Claude never restates its figures.
+The push's dip line comes from the same plan's data (plan.dip_row, as the Market pages use).
 
 Env / files:
   WOWF_DATA_DIR    archive root (default ~/wow-forever-data)
@@ -269,14 +272,17 @@ def dipped_now(p):
     when = f"trade plan as of {plan.as_of(p):%a %b %d %H:%M} PT"
     if not p["dips"]:
         return [f"Nothing dipped ({when})."]
-    sell_by = plan.sell_by(p)
-    rows = [f"{n}. **{d['name']}** ({d['item']}): buy ≤ {plan.money(d['cap'])}, list at {plan.money(d['median'])}, "
-            f"sell by {sell_by} (now {plan.money(d['now'])}, {plan.under(d)})"
+    rows = [f"{n}. **{d['name']}** ({d['item']}): {_dip_text(d, p)}"
             for n, d in enumerate(p["dips"][:plan.DIPS_SHOWN], 1)]
     more = len(p["dips"]) - plan.DIPS_SHOWN
     if more > 0:
         rows.append(f"{more} more dipped: `plan.py --print` or /trade-plan for all {len(p['dips'])}.")
     return rows + ["", f"Odds so far ({when}): {plan.odds_line(p['odds'])}"]
+
+
+def _dip_text(d, p):
+    act, now_ = plan.dip_row(d, p)
+    return f"{act} ({now_})"
 
 
 def latest_plan():
@@ -382,14 +388,16 @@ def datamining(since):
     return [text]
 
 
-def build_inputs(since, until, reason):
+def build_inputs(since, until, reason, p=None):
+    """The digest's inputs; p: the trade plan for the Dipped now section (default latest_plan())."""
+    p = latest_plan() if p is None else p
     parts = [
         f"# Digest inputs ({reason}): {since:%Y-%m-%d %H:%MZ} -> {until:%Y-%m-%d %H:%MZ}\n",
         "## Wowhead Forever RSS (headline and one sentence per article)\n", *wowhead(since),
         "\n## Blizzard staff posts (tracker excerpts, ~300 characters)\n", *tracker_posts(since),
         "\n## Full text of new or edited staff posts in Forever topics\n", *topic_changes(since),
         "\n## Datamining: Forever item and recipe data changes (Blizzard API, daily)\n", *datamining(since),
-        f"\n{DIPPED_HEAD}\n", *dipped_now(latest_plan()),
+        f"\n{DIPPED_HEAD}\n", *dipped_now(p),
         "\n## Commodity price table\n", *price_table(since),
     ]
     return "\n".join(parts) + "\n"
@@ -412,8 +420,9 @@ def ask_claude(inputs, token=None):
     return r.stdout.strip()
 
 
-def push_text(digest):
-    """Headline plus one line per call: '<Commodity> <direction>: <act>'."""
+def push_text(digest, p=None):
+    """Headline plus one line per call: '<Commodity> <direction>: <act>'; then, from the plan p
+    the digest's Dipped now section came from, a line naming its top dip."""
     head = next((l[5:].strip() for l in digest.splitlines() if l.startswith("PUSH:")), "")
     calls, in_calls = [], False
     for l in digest.splitlines():
@@ -423,25 +432,19 @@ def push_text(digest):
             c = [x.strip().replace("**", "") for x in l.strip("|").split("|")]
             if len(c) >= 7:
                 calls.append(f"• {c[1]} {c[2]}: {c[6]}")
-    dip = _top_dip(digest)
+    dip = _top_dip(p)
     body = "\n".join([head, *calls]) if calls else head + "\n(no calls)"
     if dip:
         body += "\n" + dip
     return body.encode()[:3900].decode(errors="ignore")
 
 
-MORE_DIPPED = re.compile(r"(\d+) more dipped:")
-
-
-def _top_dip(digest):
-    """'• Dipped: <the Dipped now section's first row> +N more', or None with no dips."""
-    body = _section(digest, "## Dipped now")
-    rows = [l for l in (body or "").splitlines() if re.match(r"\d+\. ", l)]
-    if not rows:
+def _top_dip(p):
+    """'• Dipped: <the plan's top dip> +N more', or None without a plan or dips."""
+    if not p or not p["dips"]:
         return None
-    more = len(rows) - 1 + sum(int(m[1]) for m in MORE_DIPPED.finditer(body))
-    top = re.sub(r"^\d+\. ", "", rows[0]).replace("**", "")
-    return f"• Dipped: {top}" + (f" +{more} more" if more else "")
+    d, more = p["dips"][0], len(p["dips"]) - 1
+    return f"• Dipped: {d['name']} ({d['item']}): {_dip_text(d, p)}" + (f" +{more} more" if more else "")
 
 
 def push(topic, title, body, tags="moneybag"):
@@ -456,7 +459,8 @@ def run(reason, state):
     t = now()
     last = state.get("last_digest_at")
     since = max(parse_stamp(last), t - MAX_WINDOW) if last else t - DEFAULT_WINDOW
-    inputs = build_inputs(since, t, reason)
+    p = latest_plan()
+    inputs = build_inputs(since, t, reason, p)
     sec = secrets()
     stamp = stamp_of(t)
     OUT.mkdir(parents=True, exist_ok=True)
@@ -477,16 +481,18 @@ def run(reason, state):
     save_state(state)
     log(f"{reason} saved {path.relative_to(DATA)} (inputs {len(inputs)} chars, window from {stamp_of(since)})")
     title = {"daily": "WoW daily digest", "hotfix": "WoW hotfix digest"}.get(reason, "WoW digest")
-    push(sec["NTFY_TOPIC"], f"{title} {t.astimezone(PT):%a %H:%M} PT", push_text(digest))
+    push(sec["NTFY_TOPIC"], f"{title} {t.astimezone(PT):%a %H:%M} PT", push_text(digest, p))
 
 
 def main():
     state = load_state()
     if "--try" in sys.argv:
-        inputs = Path(sys.argv[sys.argv.index("--try") + 1]).read_text()
+        args = sys.argv[sys.argv.index("--try") + 1:]
+        inputs = Path(args[0]).read_text()
+        p = json.loads(Path(args[1]).read_text()) if len(args) > 1 else None  # the plan, for the push's dip line
         out = finish(ask_claude(inputs), inputs)
         print(out)
-        print("\n---- push ----\n" + push_text(out))
+        print("\n---- push ----\n" + push_text(out, p))
         return
     if "--inputs" in sys.argv:
         t = now()
