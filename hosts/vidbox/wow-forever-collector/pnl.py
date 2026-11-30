@@ -14,7 +14,10 @@ average cost: a buy adds to the open Position of its Commodity (or opens one), a
 out of it, and it closes when the last unit sells. Its net is the gold received after the cut,
 minus its cost, minus every deposit paid while it was open (a deposit lost on expiry stays paid;
 one returned with a sale is in that sale's mail money). Sales and posts of things no open
-Position holds (mined ore, quest loot) aren't trades and are left out.
+Position holds (mined ore, quest loot) aren't trades and are left out. Neither is a buy the trade log
+marks as used (a `Use` row: bought to use, such as quest turn-ins): use_rows() reads those,
+not_trades() finds the buy fills they mean, and positions() drops them. Pnl.lua can't read the log,
+so the trade-plan skill carries the same {item, at} list into Plan.lua's notTrades.
 
 addon/ForeverScribe/Pnl.lua groups the same way in game (/fs pnl); both are tested on
 addon/test/pnl-vectors.json. dashboard.py renders the Trades page from positions() and summary().
@@ -22,6 +25,9 @@ addon/test/pnl-vectors.json. dashboard.py renders the Trades page from positions
 Usage: pnl.py --line <ForeverScribe.lua> [plans dir]
                               the trade-plan skill's line: realised net, the dip record (and the
                               plan's odds when they were bought, given a copy of vidbox's plans/)
+       pnl.py --not-trades <ForeverScribe.lua>
+                              the buy fills the trade log's Use rows mark as not trades, as JSON
+                              [{"item", "at"}] for plan-rows.json's not_trades (Plan.lua)
 """
 import datetime as dt
 import gzip
@@ -113,20 +119,53 @@ def _sell_by(exit_, year):
         return None
 
 
+def _cells(text, side):
+    """(cells, date, qty) of each trade-log table row whose Buy/Sell column is side."""
+    for line in (text or "").splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 9 or cells[3].lower() != side:
+            continue
+        try:
+            yield cells, dt.date.fromisoformat(cells[0]), int(cells[4])
+        except ValueError:
+            continue
+
+
+def use_rows(text):
+    """The trade log's Use rows: buys made to use (quest turn-ins), not to trade. {date (PT),
+    commodity, qty}."""
+    return [{"date": day, "commodity": cells[2], "qty": qty} for cells, day, qty in _cells(text, "use")]
+
+
+def load_use_rows(data=None):
+    """use_rows() of the trade log at log_path(data), or [] when it isn't there."""
+    path = log_path(data)
+    return use_rows(path.read_text(encoding="utf-8")) if path.exists() else []
+
+
+def not_trades(fills, uses):
+    """The buy fills the Use rows mean, as [{item, at}] in fill order: each row takes the earliest
+    unused buy of its Commodity on its PT date with its quantity. A row with no such fill marks
+    nothing."""
+    out, used = [], set()
+    for t in sorted(fills, key=lambda t: t["at"]):
+        if t["kind"] != "buy" or not t.get("itemId"):
+            continue
+        for i, r in enumerate(uses):
+            if (i not in used and r["commodity"].lower() == (t.get("name") or "").lower()
+                    and r["date"] == _pt_date(t["at"]) and r["qty"] == t.get("quantity")):
+                used.add(i)
+                out.append({"item": t["itemId"], "at": t["at"]})
+                break
+    return out
+
+
 def log_rows(text):
     """The trade log's Buy rows, in order: {date (PT), commodity, qty, unit, why, strategy, target
     (the Exit's "list at", copper), sell_by (date), result (net copper, once filled)}. Sell rows
     and rows that don't parse are skipped: the trade-plan skill writes only Buy rows."""
     rows = []
-    for line in (text or "").splitlines():
-        cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if len(cells) < 9 or cells[3].lower() != "buy":
-            continue
-        try:
-            day = dt.date.fromisoformat(cells[0])
-            qty = int(cells[4])
-        except ValueError:
-            continue
+    for cells, day, qty in _cells(text, "buy"):
         exit_ = cells[7]
         listed = re.search(r"list at\s*([^/]+)", exit_)
         rows.append({"date": day, "commodity": cells[2], "qty": qty, "unit": _copper(cells[5]), "why": cells[6],
@@ -220,7 +259,7 @@ def _sale_price(t, last_list):
     return last_list
 
 
-def positions(fills, log=(), plan_at=None):
+def positions(fills, log=(), plan_at=None, skip=()):
     """Group fills (ForeverScribeDB.trades records, any order) and the trade log's rows
     (log_rows) into Positions, oldest first: {item, name, opened, closed (None while open),
     bought, held, cost, proceeds, deposits, net, ret (net / cost), strategy (dip / Dec 9 /
@@ -232,7 +271,12 @@ def positions(fills, log=(), plan_at=None):
     A Position takes its strategy and target from the logged row of its first buy; without one,
     from the plan as of that buy (plan_at(epoch) -> the newest plans/ plan at or before it, or
     None): a dip if the plan listed it as dipped (its median is the target), Dec 9 for a Dec 9
-    Commodity."""
+    Commodity.
+
+    skip: buy fills that aren't trades ({item, at}: not_trades(), or Plan.lua's notTrades), left
+    out with the posts and sales of their item that no other Position holds."""
+    skip = {(s["item"], s["at"]) for s in skip}
+    fills = [t for t in fills if not (t["kind"] == "buy" and (t.get("itemId"), t["at"]) in skip)]
     fills, tags = _with_log(fills, list(log))
     out, open_ = [], []
     for t in fills:
@@ -373,14 +417,20 @@ def line(s):
 
 def main(argv):
     """pnl.py --line <ForeverScribe.lua> [plans dir]: the skill's line, from the saved fills and the
-    trade log (and the plans, for the odds, when given a copy of vidbox's plans/)."""
-    if argv[:1] != ["--line"] or len(argv) not in (2, 3):
+    trade log (and the plans, for the odds, when given a copy of vidbox's plans/).
+    pnl.py --not-trades <ForeverScribe.lua>: the buy fills the log's Use rows mark, as JSON."""
+    if argv[:1] not in (["--line"], ["--not-trades"]) or len(argv) not in (2, 3):
         print(main.__doc__, file=sys.stderr)
         return 2
     sys.path.append(str(HERE.parent / "addon"))
     from read_sv import parse
     db = parse(Path(argv[1]).read_text(encoding="utf-8", errors="replace")).get("ForeverScribeDB") or {}
-    ps = positions(db.get("trades") or [], load_log(), plan_reader(argv[2]) if len(argv) == 3 else None)
+    fills = db.get("trades") or []
+    skip = not_trades(fills, load_use_rows())
+    if argv[0] == "--not-trades":
+        print(json.dumps(skip))
+        return 0
+    ps = positions(fills, load_log(), plan_reader(argv[2]) if len(argv) == 3 else None, skip)
     print(line(summary(ps, int(time.time()), {})))
     return 0
 

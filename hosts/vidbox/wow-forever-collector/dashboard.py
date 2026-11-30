@@ -124,20 +124,24 @@ def _utc(secs):
     return dt.datetime.fromtimestamp(secs, dt.timezone.utc) if secs else None
 
 
-def inventory(sv_text, archive, hold=None, today=None, cache_dir=None, log=None, now=None):
+def inventory(sv_text, archive, hold=None, today=None, cache_dir=None, log=None, now=None, uses=None):
     """Price every character's bags, and the player's trades as Positions (pnl.py). Returns
     {"prices_as_of", "saved_at", "characters": [{"name", "inventory_as_of", "saved_at",
     "total_net", "rows": [priced item + name, color, bound, quest]}], "trades": {"positions",
     "summary", "prices_as_of"}, "position_rows": [priced open Position items not in any bag]},
     characters by name, rows by total net value (unpriced last). A character's saved_at is its
     last save (logout or /reload); None in saves from before the add-on recorded it.
-    log: the trade log's rows (default: pnl.load_log(archive), <archive>/trades.md); now: epoch,
-    for the week's figures."""
+    log: the trade log's rows (default: pnl.load_log(archive), <archive>/trades.md); uses: its Use
+    rows, buys that aren't trades (default: pnl.load_use_rows(archive)); now: epoch, for the week's
+    figures."""
     db = parse(sv_text).get("ForeverScribeDB") or {}
     chars = [(c.get("name") or key, c, _rows(c.get("slots")))
              for key, c in sorted((db.get("bags") or {}).items())]
     entries = [r for _, _, rows in chars for r in rows]
-    ps = pnl.positions(db.get("trades") or [], pnl.load_log(archive) if log is None else log, pnl.plan_reader(archive))
+    fills = db.get("trades") or []
+    uses = pnl.load_use_rows(archive) if uses is None else uses
+    ps = pnl.positions(fills, pnl.load_log(archive) if log is None else log, pnl.plan_reader(archive),
+                       pnl.not_trades(fills, uses))
     in_bags = {r["item_id"] for r in entries}
     held = [{"item_id": p["item"], "count": p["held"], "vendor_price": 0, "bound": False, "quest": False,
              "name": p["name"], "color": None}
