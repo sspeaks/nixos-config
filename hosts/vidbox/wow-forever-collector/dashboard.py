@@ -372,7 +372,8 @@ column sorts by 7d change. Statistics only, not a Recommendation.</p>"""
 # is one function added to the list.
 SWEEPS_NOTE = "includes possible Sweeps"
 EXPIRY_NOTE = ("A listing that vanished when it could have expired isn't counted as sold; sold per day is "
-               "scaled up for the sales that rule misses.")
+               "scaled up for the sales that rule misses. Sales posted and bought within the hour are never "
+               "seen, so fast sellers probably sell 10–20% more than shown.")
 TRUST_LOWER_BELOW = 5  # sold per day: below this, only the range's low end is trustworthy (edge ticket 37)
 
 
@@ -512,7 +513,9 @@ def _c_demand(d):
                                _tile("Days of supply", supply, "units listed ÷ sold per day")],
                     f"Sold per day counts units leaving the cheap end of the book between hourly snapshots. "
                     f"{EXPIRY_NOTE} The range runs from counting none of those listings as sold to counting "
-                    f"all of them; below about {TRUST_LOWER_BELOW} sold per day, trust only the low end. "
+                    f"all of them: it is what the snapshots can see, not bounds on true sales. Below about "
+                    f"{TRUST_LOWER_BELOW} sold per day, trust only the low end, and even that is rough to a "
+                    f"factor of two. "
                     f"It {SWEEPS_NOTE}. Daily bars on the chart use Pacific days.")
 
 

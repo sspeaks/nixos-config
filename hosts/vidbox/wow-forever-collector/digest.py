@@ -23,7 +23,6 @@ Env / files:
 Output: <data>/digests/<YYYYMMDDTHHMMSSZ>-<reason>.md plus -inputs.md.gz; state in
 <data>/digest-state.json. Stdlib only.
 """
-import collections
 import datetime as dt
 import gzip
 import html
@@ -39,6 +38,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import market
+import pricing
 
 DATA = Path(os.environ.get("WOWF_DATA_DIR") or Path.home() / "wow-forever-data")
 _cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
@@ -54,7 +54,7 @@ STATE = DATA / "digest-state.json"
 PT = ZoneInfo("America/Los_Angeles")
 DAILY_AT_PT = 7  # hour; ready before the first 08:00 PT login
 HOUSE = 110
-DEPTH_UNITS = 20
+TABLE_BASELINE = dt.timedelta(days=7)  # the price table's median / low
 MAX_WINDOW = dt.timedelta(days=3)
 DEFAULT_WINDOW = dt.timedelta(days=1)
 NEW_TOPIC_CHARS = 40_000  # cap on one staff post's text
@@ -224,36 +224,36 @@ def names():
     return market.names(DATA)
 
 
-def book(f):
-    b = collections.defaultdict(list)
-    for a in json.loads(gzip.open(f).read())["auctions"]:
-        b[a["item"]["id"]].append((a["unit_price"], a["quantity"]))
-    return b
-
-
-def depth(rows, n=DEPTH_UNITS):
-    need, cost = n, 0
-    for p, q in sorted(rows):
-        take = min(q, need)
-        cost += take * p
-        need -= take
-        if not need:
-            break
-    return round(cost / (n - need) / 1e4, 4) if need < n else None
+def _g(copper):
+    return None if copper is None else round(copper / 1e4, 4)
 
 
 def price_table(since):
-    snaps = sorted((DATA / "blizzard" / "commodities" / f"house-{HOUSE}").glob("*/*/*/*.json.gz"))
-    if not snaps:
+    """One line per Commodity: the 5g Depth price at the window's first and last snapshot, its
+    7-day median and low (so a cleared cheap end and the recovery after it don't read as a
+    trend), and units listed first -> fewest in the window -> last."""
+    m = pricing.load_market(DATA, HOUSE, cache_dir=DATA / "pricing-cache", feeds=("commodities",))
+    times = sorted({t for s in m.series.values() for t, _, _ in s})
+    if not times:
         return ["_No commodity snapshots archived._"]
-    start = [s for s in snaps if parse_stamp(s.name) <= since] or snaps[:1]
-    a_f, b_f = start[-1], snaps[-1]
-    first, last, nm = book(a_f), book(b_f), names()
-    out = [f"House {HOUSE}, snapshot {a_f.name[:16]} -> {b_f.name[:16]}. "
-           f"id | name | Depth price for {DEPTH_UNITS} units, first -> last (g) | units listed first -> last\n"]
-    for i in sorted(set(first) | set(last)):
-        ua, ub = sum(q for _, q in first.get(i, [])), sum(q for _, q in last.get(i, []))
-        out.append(f"{i} | {nm.get(i, '?')} | {depth(first.get(i, []))} -> {depth(last.get(i, []))} | {ua} -> {ub}")
+    t0 = ([t for t in times if t <= since] or times[:1])[-1]
+    end = times[-1]
+    window = [t for t in times if t >= t0]
+    week = end - TABLE_BASELINE
+    nm = names()
+    out = [f"House {HOUSE}, snapshot {stamp_of(t0)} -> {stamp_of(end)}. "
+           f"id | name | {pricing.DEPTH_LINE_LABEL}, first -> last (g) | 7-day median / low of it (g) "
+           "| units listed first -> fewest in the window -> last\n"]
+    for i in sorted(m.series):
+        dl = dict(m.depth_line.get(i, []))
+        units = {t: q for t, _, q in m.series[i]}
+        wk = [v for t, v in m.depth_line.get(i, []) if t > week]
+        if not wk and t0 not in units and end not in units:
+            continue  # not listed this week
+        med = _g(pricing.median(wk)) if wk else None
+        low = _g(min(wk)) if wk else None
+        out.append(f"{i} | {nm.get(i, '?')} | {_g(dl.get(t0))} -> {_g(dl.get(end))} | {med} / {low} | "
+                   f"{units.get(t0, 0)} -> {min(units.get(t, 0) for t in window)} -> {units.get(end, 0)}")
     return out
 
 

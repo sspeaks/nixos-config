@@ -21,6 +21,7 @@ import functools
 import gzip
 import json
 import math
+import os
 from collections import namedtuple
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -40,12 +41,15 @@ CUT = {ALLIANCE: 0.05, BLACKWATER: 0.15}
 DEPOSIT_RATE_24H = 0.60
 BW_BADGE_MIN = 0.10  # show "BW +N%" only when Blackwater's net beats Alliance's by >= 10%
 BW_MIN_VOLUME = 0.20  # ...and Blackwater lists at least 20% as many units as Alliance
-MAX_PAIR_GAP = dt.timedelta(hours=3)  # longer gaps between snapshots don't count toward sold/day
+# Only snapshot pairs at most this far apart count toward sold/day. Normal pairs are 1h apart (give or
+# take seconds); a 2h pair sees ~23% fewer units per hour than two 1h pairs over the same span, a 3h
+# pair ~40% fewer (edge ticket 41), so a missed snapshot leaves its hours out instead of counting them low.
+MAX_PAIR_GAP = dt.timedelta(minutes=75)
 # The expiry filter (edge ticket 37). time_left only counts down: SHORT < 30 min, MEDIUM 30 min-2h,
 # LONG 2-12h, VERY_LONG > 12h. A floor listing that vanished from VERY_LONG, or from LONG with a gap
 # of at most LONG_SAFE_GAP, can't have expired; one that vanished from SHORT/MEDIUM may have.
 EXPIRY_POSSIBLE = ("SHORT", "MEDIUM")
-LONG_SAFE_GAP = dt.timedelta(hours=2)
+LONG_SAFE_GAP = dt.timedelta(hours=2)  # above MAX_PAIR_GAP, so today every LONG listing that vanished counts
 SOLD_WINDOW_DAYS = 7
 # Suggestion rule thresholds (spec, "Suggestion rule")
 SLOW_SELLER_PER_DAY = 1
@@ -195,7 +199,8 @@ def sold_figures(sold, maybe, listings, expiring, hours):
 # version 1 (the format they have). 2: "book" (listings and price levels per item).
 # 3: "depth5" (the 5g Depth price per Commodity). 4: the expiry filter: "gone" is
 # {item: [sold, may have expired]}, and "listed" (the previous snapshot's listings per item).
-CACHE_VERSION = 4
+# 5: MAX_PAIR_GAP 3h -> 75 min ("hours", "gone" and "listed" depend on it).
+CACHE_VERSION = 5
 # The chart's Depth price line: the Depth price of this much gold in every snapshot. The cache
 # key and the chart's label follow it; changing it needs a CACHE_VERSION bump.
 DEPTH_LINE_GOLD = 5
@@ -269,7 +274,8 @@ def _summaries(archive, feed, house, cache_dir=None, loaded=None):
             summary = _summarize(snapshot, prev_snapshot, feed, raw)
             if cached:
                 cached.parent.mkdir(parents=True, exist_ok=True)
-                tmp = cached.with_name(cached.name + ".part")
+                # per process: the digest and the dashboard can both write a new snapshot's entry
+                tmp = cached.with_name(f"{cached.name}.{os.getpid()}.part")
                 tmp.write_bytes(gzip.compress(json.dumps(summary).encode()))
                 tmp.replace(cached)
         yield snapshot, summary
