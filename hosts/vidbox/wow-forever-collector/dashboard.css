@@ -208,3 +208,5 @@ section .stats .tile { margin: 0; min-width: 120px; }
   section .stats .tile { min-width: calc(50% - 4px); }
   section .tile .value { font-size: 18px; }
 }
+.ladder .zero-line { stroke: var(--axis); stroke-width: 1.5; }
+.strategies td:last-child { white-space: normal; min-width: 180px; }

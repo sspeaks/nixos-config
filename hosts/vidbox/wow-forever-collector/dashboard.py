@@ -10,12 +10,15 @@ Spec: .scratch/inventory-dashboard/spec.md (Pieces 2 and 3). Runs every minute o
   1. Pull ForeverScribe.lua (SavedVariables) from wowpc over SSH into <data>/inventory/.
      PC off or asleep: keep the last copy and carry on (not a failure).
   2. Price every character's bags with pricing.price_bags.
-  3. Write the static site to <data>/inventory/site/ (index.html, <Character>/index.html).
+  3. Write the static site to <data>/inventory/site/ (index.html, <Character>/index.html,
+     trades/index.html: the trades as Positions, pnl.py, from the saved fills, the trade log
+     vendored beside this file and <data>/plans/).
      When a price snapshot arrived since the Market was last built, also write the Market
      section (market/index.html: every Commodity; market/<item id>/index.html: one Commodity
      page each; both from market.py), and the trade plan (plan.py: <data>/plans/), all from
      one archive load. A save alone doesn't rebuild them.
-  4. If the pull reached the PC, push Prices.lua (the same Suggestions) into ForeverScribe's
+  4. If the pull reached the PC, push Prices.lua (the same Suggestions, plus open Positions
+     out of the bags, for /fs pnl) into ForeverScribe's
      add-on folder for the tooltip. The PC side is addon/wowpc-gate.sh.
 
 Usage: dashboard.py            check, then pull, price, write, push; exit 1 only if a call failed
@@ -47,6 +50,7 @@ from read_sv import parse  # noqa: E402
 import events  # noqa: E402
 import market  # noqa: E402
 import plan  # noqa: E402
+import pnl  # noqa: E402
 import pricing  # noqa: E402
 
 # The PC side is addon/wowpc-gate.sh, the forced command on vidbox's key: it only answers
@@ -120,17 +124,24 @@ def _utc(secs):
     return dt.datetime.fromtimestamp(secs, dt.timezone.utc) if secs else None
 
 
-def inventory(sv_text, archive, hold=None, today=None, cache_dir=None):
-    """Price every character's bags. Returns {"prices_as_of", "saved_at", "characters": [
-    {"name", "inventory_as_of", "saved_at", "total_net", "rows": [priced item + name, color,
-    bound, quest]}]}, characters by name, rows by total net value (unpriced last). A character's
-    saved_at is its last save (logout or /reload); None in saves from before the add-on
-    recorded it."""
+def inventory(sv_text, archive, hold=None, today=None, cache_dir=None, log=None, now=None):
+    """Price every character's bags, and the player's trades as Positions (pnl.py). Returns
+    {"prices_as_of", "saved_at", "characters": [{"name", "inventory_as_of", "saved_at",
+    "total_net", "rows": [priced item + name, color, bound, quest]}], "trades": {"positions",
+    "summary", "prices_as_of"}, "position_rows": [priced open Position items not in any bag]},
+    characters by name, rows by total net value (unpriced last). A character's saved_at is its
+    last save (logout or /reload); None in saves from before the add-on recorded it.
+    log: the trade log's rows (default: pnl.load_log()); now: epoch, for the week's figures."""
     db = parse(sv_text).get("ForeverScribeDB") or {}
     chars = [(c.get("name") or key, c, _rows(c.get("slots")))
              for key, c in sorted((db.get("bags") or {}).items())]
     entries = [r for _, _, rows in chars for r in rows]
-    priced = pricing.price_bags(entries, archive, hold=hold, today=today, cache_dir=cache_dir)
+    ps = pnl.positions(db.get("trades") or [], pnl.load_log() if log is None else log, pnl.plan_reader(archive))
+    in_bags = {r["item_id"] for r in entries}
+    held = [{"item_id": p["item"], "count": p["held"], "vendor_price": 0, "bound": False, "quest": False,
+             "name": p["name"], "color": None}
+            for p in ps if p["closed"] is None and p["item"] and p["item"] not in in_bags]
+    priced = pricing.price_bags(entries + held, archive, hold=hold, today=today, cache_dir=cache_dir)
     it = iter(priced["items"])
     out = []
     for name, char, rows in chars:
@@ -138,7 +149,14 @@ def inventory(sv_text, archive, hold=None, today=None, cache_dir=None):
         rows.sort(key=_sort_key)
         out.append({"name": name, "inventory_as_of": _utc(char.get("at")), "saved_at": _utc(char.get("savedAt")),
                     "total_net": sum(r["total_net"] or 0 for r in rows), "rows": rows})
-    return {"prices_as_of": priced["prices_as_of"], "saved_at": _utc(db.get("savedAt")), "characters": out}
+    position_rows = [{**r, **next(it)} for r in held]
+    values = {r["item_id"]: pnl.unit_value(r["list_price"])
+              for r in [*(r for c in out for r in c["rows"] if not (r["bound"] or r["quest"])), *position_rows]
+              if r["list_price"] is not None}
+    summary = pnl.summary(ps, int(time.time() if now is None else now), values) if ps else None
+    return {"prices_as_of": priced["prices_as_of"], "saved_at": _utc(db.get("savedAt")), "characters": out,
+            "trades": {"positions": ps, "summary": summary, "prices_as_of": priced["prices_as_of"]},
+            "position_rows": position_rows}
 
 
 # ---- The site -------------------------------------------------------------------------------
@@ -239,7 +257,7 @@ def _page(title, body, depth):
 FOOT = ("Suggestions come from a fixed rule that has never been Backtested: a lean, not a Recommendation.")
 
 
-INDEX_NAV = '<nav><a href="market/">Market →</a></nav>'
+INDEX_NAV = '<nav><a href="market/">Market →</a> · <a href="trades/">Trades →</a></nav>'
 
 
 def render_index(inv):
@@ -309,6 +327,148 @@ Net value: after the 5% cut and a 24h deposit (rate unverified). Click an item f
 {FOOT}</p>
 {_json_script("details", {f"r{n}": _detail(r) for n, r in enumerate(rows)})}"""
     return _page(f"{c['name']} · Inventory", body, 1)
+
+
+# ---- The Trades page (pnl.py's Positions) -----------------------------------------------------
+# trades/index.html: realised net (week, all time), open Positions at today's price, the record
+# per strategy beside the plan's odds (the spec's 20-trade check), every Position, and a
+# cumulative realised-net line (server-side SVG, no JS needed).
+NET_W, NET_H = 560, 200
+NET_M = {"l": 56, "r": 12, "t": 10, "b": 26}
+
+
+def _signed(c):
+    if c is None:
+        return '<span class="muted">–</span>'
+    return ("+" if c > 0 else pricing.MINUS if c < 0 else "") + pricing.money(abs(c))
+
+
+def _share(x):
+    return '<span class="muted">–</span>' if x is None else f"{x:.0%}"
+
+
+def _ret(x):
+    if x is None:
+        return '<span class="muted">–</span>'
+    return f"{x:+.0%}".replace("-", pricing.MINUS)
+
+
+def _net_svg(cum, since, now):
+    """Cumulative realised net (y) against close time (x, from the first Position's opening to
+    now) as a step line, with the zero line."""
+    t0 = min(since, cum[0][0])
+    t1 = max(now, cum[-1][0], t0 + 86400)
+    vals = [0] + [v for _, v in cum]
+    lo, hi = min(vals), max(vals)
+    step = _nice_step(hi - lo or 1)
+    ymin, ymax = math.floor(lo / step) * step, math.ceil(hi / step) * step
+    ymax = ymax if ymax > ymin else ymin + step
+    l, r, t, b = NET_M["l"], NET_M["r"], NET_M["t"], NET_M["b"]
+    pw, ph = NET_W - l - r, NET_H - t - b
+    x = lambda s: l + (s - t0) / (t1 - t0) * pw  # noqa: E731
+    y = lambda v: t + ph - (v - ymin) / (ymax - ymin) * ph  # noqa: E731
+    out = []
+    for i in range(int((ymax - ymin) // step) + 1):
+        v = ymin + i * step
+        out.append(f'<line x1="{l}" x2="{l + pw}" y1="{y(v):.1f}" y2="{y(v):.1f}" '
+                   f'class="{"zero-line" if v == 0 else "grid-line"}"/>'
+                   f'<text x="{l - 6}" y="{y(v) + 4:.1f}" text-anchor="end">{_signed(v) if v else 0}</text>')
+    for s, anchor in ((t0, "start"), (t1, "end")):
+        day = dt.datetime.fromtimestamp(s, pricing.PACIFIC).strftime("%b %d")
+        out.append(f'<text x="{x(s):.1f}" y="{NET_H - 8}" text-anchor="{anchor}">{day}</text>')
+    path = [f"M{x(t0):.1f},{y(0):.1f}"]
+    for s, v in cum:
+        path.append(f"H{x(s):.1f}V{y(v):.1f}")
+    path.append(f"H{x(t1):.1f}")
+    label = f"Cumulative realised net: {_signed(cum[-1][1])} over {len(cum)} closed Positions"
+    return (f'<svg class="ladder" viewBox="0 0 {NET_W} {NET_H}" role="img" aria-label="{label}">'
+            + "".join(out) + f'<path class="ladder-line" d="{"".join(path)}"/></svg>')
+
+
+def _odds_text(o):
+    if not o:
+        return '<span class="muted">–</span>'
+    return (f'{o["win"]:.0%} won, {o["lose"]:.0%} lost, median {_ret(o["median"])}'
+            f' <span class="muted">({o["n"]} bought)</span>')
+
+
+def _strategy_row(r):
+    return (f'<tr><th scope="row">{r["strategy"]}</th><td class="num">{r["closed"]}</td>'
+            f'<td class="num">{_share(r["win"])}</td><td class="num">{_share(r["lose"])}</td>'
+            f'<td class="num">{_ret(r["median"])}</td><td>{_odds_text(r["odds"])}</td></tr>')
+
+
+def _position_row(p, unrealised):
+    e = html.escape
+    name = e(p["name"] or f"item {p['item']}")
+    if p["item"]:
+        name = f'<a href="../market/{p["item"]}/">{name}</a>'
+    held = f' <span class="muted">({p["held"]:,} held)</span>' if p["held"] else ""
+    closed = _time(_utc(p["closed"])) if p["closed"] else '<span class="muted">open</span>'
+    return (f'<tr><th scope="row">{name}</th><td>{e(p["strategy"])}</td>'
+            f'<td>{_time(_utc(p["opened"]))}</td><td>{closed}</td>'
+            f'<td class="num">{p["bought"]:,}{held}</td>'
+            f'<td class="num">{_money(p["cost"])}</td>{_net_cells(p, unrealised)}<td>{e(p["ending"])}</td></tr>')
+
+
+def _net_cells(p, unrealised):
+    """Net and return; for an open Position, unrealised at today's price (or – unpriced)."""
+    if p["closed"] is not None:
+        return f'<td class="num">{_signed(p["net"])}</td><td class="num">{_ret(p["ret"])}</td>'
+    if unrealised is None:
+        return '<td class="num"><span class="muted">no price</span></td><td class="num">' + _ret(None) + '</td>'
+    ret = unrealised / p["cost"] if p["cost"] else None
+    return (f'<td class="num">{_signed(unrealised)} <span class="muted">unrealised</span></td>'
+            f'<td class="num">{_ret(ret)}</td>')
+
+
+TRADES_FOOT = ("Counts only what trades do: ForeverScribe's recorded buys, posts and sales (and the trade log's "
+               "rows from before it recorded any). Net: gold in the mail after the 5% cut, minus cost, minus every "
+               "deposit paid, including deposits lost on expiry. A Position closes when its last unit sells; "
+               "sales are dated when a mailbox first showed them. Win: net of +5% or more. Open Positions are "
+               "valued at today's Alliance list price after the cut: unrealised until sold.")
+
+
+def render_trades(t):
+    s = t and t["summary"]
+    nav = '<nav><a href="../">← Inventory</a></nav>\n<h1>Trades</h1>'
+    if not s:
+        body = (f'{nav}<p class="empty">No trades yet. ForeverScribe records each buy, post and sale; they '
+                'appear here after the next <code>/reload</code> or logout.</p>')
+        return _page("Trades", body, 1)
+    o = s["open"]
+    unpriced = f', {o["unpriced"]} without a price today' if o["unpriced"] else ""
+    tiles = [_tile("Realised net this week", _signed(s["week"]),
+                   f'since the weekly reset, {_time(_utc(s["week_start"]))}'),
+             _tile("All time", _signed(s["all_time"]), "realised"),
+             _tile("Open Positions", f'{o["n"]}',
+                   f'worth {_money(o["value"])} today, unrealised net {_signed(o["net"])}{unpriced}')]
+    dip = next(r for r in s["strategies"] if r["strategy"] == "dip")
+    check = (f'Dip Positions closed: {dip["closed"]} of 20. At 20, compare the realised win rate and median '
+             'with the odds and re-size only if they agree (spec, Sizing).')
+    strategies = ('<div class="scroll"><table class="strategies"><thead><tr><th scope="col">Strategy</th>'
+                  '<th scope="col" class="num">Closed</th><th scope="col" class="num">Win rate</th>'
+                  '<th scope="col" class="num">Losing</th><th scope="col" class="num">Median return</th>'
+                  '<th scope="col">Plan\'s odds when bought</th></tr></thead><tbody>'
+                  + "".join(_strategy_row(r) for r in s["strategies"]) + "</tbody></table></div>")
+    chart = (f'<div class="ladder-box">{_net_svg(s["cumulative"], s["since"], s["now"])}</div>' if s["cumulative"]
+             else '<p class="empty">No Position has closed yet.</p>')
+    rows = "".join(_position_row(p, u) for p, u in reversed(list(zip(t["positions"], s["unrealised"]))))
+    table = ('<div class="scroll"><table class="positions"><thead><tr><th scope="col">Item</th>'
+             '<th scope="col">Strategy</th><th scope="col">Opened</th><th scope="col">Closed</th>'
+             '<th scope="col" class="num">Units</th><th scope="col" class="num">Cost</th>'
+             '<th scope="col" class="num">Net</th><th scope="col" class="num">Return</th>'
+             f'<th scope="col">Ended</th></tr></thead><tbody>{rows}</tbody></table></div>')
+    body = f"""{nav}
+<p class="meta">Prices as of {_time(t["prices_as_of"])} · Alliance Market</p>
+<section><div class="stats">{"".join(tiles)}</div></section>
+<section><h2>By strategy</h2>{strategies}
+<p class="note">Win rate: net of +5% or more; losing: net under 0; both over closed Positions. The plan's odds:
+the dip rule's record on the archive as the plan reported it when each was bought, averaged. {check}</p></section>
+<section><h2>Realised net over time</h2>{chart}</section>
+<section><h2>Every Position</h2>{table}</section>
+<p class="foot">{TRADES_FOOT}</p>"""
+    return _page("Trades", body, 1)
 
 
 # ---- The Market section (market.py's data) ----------------------------------------------------
@@ -641,6 +801,7 @@ def write_site(site, inv):
         _write(site / a, (HERE / a).read_text(encoding="utf-8"))
     for c in (inv or {}).get("characters", []):
         _write(site / c["name"] / "index.html", render_character(c, inv["prices_as_of"]))
+    _write(site / "trades" / "index.html", render_trades((inv or {}).get("trades")))
     _write(site / "index.html", render_index(inv))
 
 
@@ -688,11 +849,12 @@ def push(text, ssh):
 def prices_lua(inv, generated_at):
     """Prices.lua text: ForeverScribePrices = {generatedAt, pricesAsOf (unix secs or nil),
     items = {[itemId] = {suggestion, reason, listPrice (copper or nil), bw ("BW +N%" or nil)}}}.
-    One entry per item ID across all characters; a tradable copy wins over a soulbound or
-    quest one, since that's the copy with a price."""
+    One entry per item ID across all characters and open Positions out of the bags (so /fs pnl
+    can value them); a tradable copy wins over a soulbound or quest one, since that's the copy
+    with a price."""
     best = {}
-    for c in inv["characters"]:
-        for r in c["rows"]:
+    for rows in [*(c["rows"] for c in inv["characters"]), inv.get("position_rows") or []]:
+        for r in rows:
             tradable = not (r["bound"] or r["quest"])
             if r["item_id"] not in best or (tradable and not best[r["item_id"]][0]):
                 best[r["item_id"]] = (tradable, r)
@@ -743,7 +905,7 @@ def newest_market_snapshots(data):
 
 # What the site is built by: a deploy that changes any of these rebuilds the site and the Market
 # on the next run instead of waiting for the next snapshot.
-CODE_FILES = ("dashboard.py", "dashboard.css", "dashboard.js", "market.py", "pricing.py", "events.py", "plan.py")
+CODE_FILES = ("dashboard.py", "dashboard.css", "dashboard.js", "market.py", "pricing.py", "events.py", "plan.py", "pnl.py")
 
 
 def code_version():
