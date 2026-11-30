@@ -12,7 +12,10 @@ Usage:
   digest.py --force    # run now as "manual"
   digest.py --inputs   # print the inputs file for the default window and exit (no Claude)
   digest.py --try F    # run the real prompt on a saved inputs file F and print the digest
-                       # (no state, no save, no push); uses claude's own login
+                       # and its push text (no state, no save, no push); uses claude's own login
+
+The digest's "Dipped now" section is the trade plan's (plans/latest.json, plan.py), put into the
+inputs and from there into the digest as is, after the Calls: Claude never restates its figures.
 
 Env / files:
   WOWF_DATA_DIR    archive root (default ~/wow-forever-data)
@@ -38,6 +41,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import market
+import plan
 import pricing
 
 DATA = Path(os.environ.get("WOWF_DATA_DIR") or Path.home() / "wow-forever-data")
@@ -257,6 +261,62 @@ def price_table(since):
     return out
 
 
+def dipped_now(p):
+    """The Dipped now section's lines from a plan (plan.py's plan.json), its figures as the plan
+    gives them: the digest quotes the plan and computes none of its own (edge ticket 44)."""
+    if p is None:
+        return ["No trade plan yet."]
+    when = f"trade plan as of {plan.as_of(p):%a %b %d %H:%M} PT"
+    if not p["dips"]:
+        return [f"Nothing dipped ({when})."]
+    sell_by = plan.sell_by(p)
+    rows = [f"{n}. **{d['name']}** ({d['item']}): buy ≤ {plan.money(d['cap'])}, list at {plan.money(d['median'])}, "
+            f"sell by {sell_by} (now {plan.money(d['now'])}, {plan.under(d)})"
+            for n, d in enumerate(p["dips"][:plan.DIPS_SHOWN], 1)]
+    more = len(p["dips"]) - plan.DIPS_SHOWN
+    if more > 0:
+        rows.append(f"{more} more dipped: `plan.py --print` or /trade-plan for all {len(p['dips'])}.")
+    return rows + ["", f"Odds so far ({when}): {plan.odds_line(p['odds'])}"]
+
+
+def latest_plan():
+    """The newest plan.json (dashboard.py writes it with each Market build), or None."""
+    f = DATA / "plans" / "latest.json"
+    return json.loads(f.read_text()) if f.exists() else None
+
+
+DIPPED_HEAD = "## Dipped now (the trade plan's figures; added to the digest as is, after the Calls)"
+
+
+def _section(text, head):
+    """The lines under the line `head` up to the next "## " heading, or None without it."""
+    lines = text.splitlines()
+    if head not in lines:
+        return None
+    body = []
+    for line in lines[lines.index(head) + 1:]:
+        if line.startswith("## "):
+            break
+        body.append(line)
+    return "\n".join(body).strip()
+
+
+def finish(digest, inputs):
+    """Claude's digest with the inputs' Dipped now section put in as is, after the Calls (so the
+    plan's figures reach the player untouched). Inputs saved before the section existed leave
+    the digest as it is."""
+    body = _section(inputs, DIPPED_HEAD)
+    if body is None:
+        return digest
+    block = f"## Dipped now\n\n{body}\n\n"
+    lines = digest.splitlines(keepends=True)
+    calls = next((n for n, l in enumerate(lines) if l.strip() == "## Calls"), None)
+    nxt = next((n for n, l in enumerate(lines) if calls is not None and n > calls and l.startswith("## ")), None)
+    if nxt is None:
+        return digest.rstrip("\n") + "\n\n" + block.rstrip("\n") + "\n"
+    return "".join(lines[:nxt]) + block + "".join(lines[nxt:])
+
+
 DM_CHARS = 30_000  # cap on the datamining section
 DM_PATHS_PER_ITEM = 8
 
@@ -329,6 +389,7 @@ def build_inputs(since, until, reason):
         "\n## Blizzard staff posts (tracker excerpts, ~300 characters)\n", *tracker_posts(since),
         "\n## Full text of new or edited staff posts in Forever topics\n", *topic_changes(since),
         "\n## Datamining: Forever item and recipe data changes (Blizzard API, daily)\n", *datamining(since),
+        f"\n{DIPPED_HEAD}\n", *dipped_now(latest_plan()),
         "\n## Commodity price table\n", *price_table(since),
     ]
     return "\n".join(parts) + "\n"
@@ -362,8 +423,25 @@ def push_text(digest):
             c = [x.strip().replace("**", "") for x in l.strip("|").split("|")]
             if len(c) >= 7:
                 calls.append(f"• {c[1]} {c[2]}: {c[6]}")
+    dip = _top_dip(digest)
     body = "\n".join([head, *calls]) if calls else head + "\n(no calls)"
+    if dip:
+        body += "\n" + dip
     return body.encode()[:3900].decode(errors="ignore")
+
+
+MORE_DIPPED = re.compile(r"(\d+) more dipped:")
+
+
+def _top_dip(digest):
+    """'• Dipped: <the Dipped now section's first row> +N more', or None with no dips."""
+    body = _section(digest, "## Dipped now")
+    rows = [l for l in (body or "").splitlines() if re.match(r"\d+\. ", l)]
+    if not rows:
+        return None
+    more = len(rows) - 1 + sum(int(m[1]) for m in MORE_DIPPED.finditer(body))
+    top = re.sub(r"^\d+\. ", "", rows[0]).replace("**", "")
+    return f"• Dipped: {top}" + (f" +{more} more" if more else "")
 
 
 def push(topic, title, body, tags="moneybag"):
@@ -385,7 +463,7 @@ def run(reason, state):
     with gzip.open(OUT / f"{stamp}-{reason}-inputs.md.gz", "wt") as f:
         f.write(inputs)
     try:
-        digest = ask_claude(inputs, sec["CLAUDE_CODE_OAUTH_TOKEN"])
+        digest = finish(ask_claude(inputs, sec["CLAUDE_CODE_OAUTH_TOKEN"]), inputs)
     except Exception as e:
         log(f"{reason} FAILED: {e!r}")
         push(sec["NTFY_TOPIC"], "WoW digest FAILED", f"{reason} digest at {stamp}: {e}"[:3900], "warning")
@@ -405,7 +483,10 @@ def run(reason, state):
 def main():
     state = load_state()
     if "--try" in sys.argv:
-        print(ask_claude(Path(sys.argv[sys.argv.index("--try") + 1]).read_text()))
+        inputs = Path(sys.argv[sys.argv.index("--try") + 1]).read_text()
+        out = finish(ask_claude(inputs), inputs)
+        print(out)
+        print("\n---- push ----\n" + push_text(out))
         return
     if "--inputs" in sys.argv:
         t = now()

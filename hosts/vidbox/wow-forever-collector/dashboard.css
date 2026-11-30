@@ -173,6 +173,17 @@ th[aria-sort="descending"] .sort::after { content: " ▼"; }
   border-radius: 6px; padding: 6px 10px; width: min(100%, 320px);
 }
 .search input:focus-visible { outline: 2px solid var(--alliance); outline-offset: 1px; }
+/* The trade plan's Dipped now strip, above the table, and its badge beside a dipped row. */
+.dipped {
+  background: var(--surface); border: 1px solid var(--ring); border-left: 3px solid var(--ink);
+  border-radius: 8px; padding: 10px 14px; margin: 0 0 16px;
+}
+.dipped h2 { margin: 0 0 4px; }
+.dipped ol { margin: 0; padding-left: 20px; }
+.dipped li { margin: 2px 0; }
+.dipped a { text-decoration: none; font-weight: 500; }
+.dipped a:hover { text-decoration: underline; }
+.badge.dip { color: var(--ink); border-color: var(--ink); font-weight: 600; margin-left: 6px; }
 
 /* Commodity page: sections of tiles, then the chart with its range toggles. */
 section { margin: 0 0 20px; }

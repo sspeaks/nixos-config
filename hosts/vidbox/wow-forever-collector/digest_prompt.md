@@ -49,6 +49,12 @@ Rules:
   buy, sell, hold or ignore, and when it would matter. If it doesn't matter, say why in a
   few words ("retail only", "no Commodity involved", "too thin to trade at this size").
   In the Calls table, "Act?" is that same gold advice for the call.
+- The inputs' "Dipped now" section is the trade plan's: Commodities whose price fell at least
+  20% under their 72h median, each with a buy cap, a list price and a sell-by date, and the
+  dip rule's odds so far. It is added to the digest as is, after your Calls table, and the push
+  names its top dip. Don't copy it, and don't give your own buy or sell prices for a dipped
+  Commodity: when a call or a news item touches one, say "see Dipped now". A dip alone is not
+  a call.
 - Be honest about confidence. If nothing is worth a call, say so; an empty Calls table is fine.
 - Never invent item IDs or prices that aren't in the inputs.
 

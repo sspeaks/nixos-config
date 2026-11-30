@@ -490,11 +490,15 @@ def _sortable(v, text):
     return f'<td class="num" data-v="{"" if v is None else v}">{text}</td>'
 
 
-def _market_row(r):
+DIP_BADGE = ' <span class="badge dip" title="Dipped now: in the trade plan">dip</span>'
+
+
+def _market_row(r, dipped=frozenset()):
     e = html.escape
     lp, t, ch7 = r["list_price"], r["turnover"], r["change_7d"]
+    badge = DIP_BADGE if r["item_id"] in dipped else ""
     return (f'<tr data-name="{e(r["name"].lower())}" data-id="{r["item_id"]}">'
-            f'<th scope="row" data-v="{e(r["name"].lower())}"><a href="{r["item_id"]}/">{e(r["name"])}</a></th>'
+            f'<th scope="row" data-v="{e(r["name"].lower())}"><a href="{r["item_id"]}/">{e(r["name"])}</a>{badge}</th>'
             + _sortable(lp, pricing.money(lp) if lp is not None else '<span class="muted">sold out</span>')
             + _sortable(r["change_24h"], _pct(r["change_24h"]))
             + _sortable(ch7, _pct(ch7))
@@ -506,16 +510,45 @@ MARKET_COLS = (("Item", ""), ("List price", "num"), ("24h", "num"), ("7d", "num"
                ("7 days", ""))
 
 
-def render_market(idx):
+PLAN_NOTE = "From the trade plan's fixed dip rule (spec: .scratch/trade-plan/spec.md)"
+
+
+def _plan_when(p):
+    return f"trade plan as of {plan.as_of(p):%a %b %d %H:%M} PT"
+
+
+def _dipped_strip(p):
+    """The Market index's Dipped now strip: the plan's top dips by Turnover, each as buy at or
+    under the cap, list at the median, sell by; and the odds. Nothing without a plan."""
+    if p is None:
+        return ""
+    head = '<section class="dipped" aria-labelledby="dipped"><h2 id="dipped">Dipped now</h2>'
+    if not p["dips"]:
+        return f'{head}<p class="note">Nothing dipped ({_plan_when(p)}).</p></section>'
+    e, sell_by = html.escape, plan.sell_by(p)
+    rows = "".join(f'<li><a href="{d["item"]}/">{e(d["name"])}</a>: buy ≤ {pricing.money(d["cap"])}, '
+                   f'list at {pricing.money(d["median"])}, sell by {sell_by} '
+                   f'<span class="muted">(now {pricing.money(d["now"])}, {plan.under(d)})</span></li>'
+                   for d in p["dips"][:plan.DIPS_SHOWN])
+    more = len(p["dips"]) - plan.DIPS_SHOWN
+    more = f'<p class="note">{more} more dipped (badged below): /trade-plan for all {len(p["dips"])}.</p>' if more > 0 else ""
+    return (f'{head}<ol>{rows}</ol>{more}<p class="note">Odds so far: {plan.odds_line(p["odds"])} '
+            f'{PLAN_NOTE}, {_plan_when(p)}: a rule, not a Recommendation.</p></section>')
+
+
+def render_market(idx, p=None):
+    """The Market index; p, the trade plan (plan.json), adds the Dipped now strip and badges."""
     items = idx["items"]
+    dipped = frozenset(d["item"] for d in p["dips"]) if p else frozenset()
     head = "".join(f'<th scope="col" class="{c}" aria-sort="{"descending" if n == "Turnover" else "none"}">'
                    f'<button type="button" class="sort">{n}</button></th>' for n, c in MARKET_COLS)
     table = ('<p class="empty">No Commodity snapshots yet.</p>' if not items else
              f'<div class="scroll"><table class="market" id="market"><thead><tr>{head}</tr></thead><tbody>'
-             + "".join(_market_row(r) for r in items) + "</tbody></table></div>")
+             + "".join(_market_row(r, dipped) for r in items) + "</tbody></table></div>")
     body = f"""<nav><a href="../">← Inventory</a></nav>
 <h1>Market</h1>
 <p class="meta">Prices as of {_time(idx["prices_as_of"])} · Alliance Market · {len(items)} Commodities</p>
+{_dipped_strip(p)}
 <p class="search"><label for="q">Search</label>
 <input type="search" id="q" placeholder="Name or item ID" autocomplete="off" spellcheck="false">
 <span class="muted" id="shown" aria-live="polite"></span></p>
@@ -751,11 +784,31 @@ def _chart_data(d):
             "markers": [{"t": minute(m["t"]), "title": m["title"]} for m in c["markers"]]}
 
 
-def render_commodity(d):
+def _c_dipped(d, p):
+    """The Dipped now tile, first on a page the trade plan has dipped: the cap, the median and
+    the odds, as the plan gives them. Nothing for an item that isn't dipped."""
+    dip = next((x for x in (p or {}).get("dips", []) if x["item"] == d["item_id"]), None)
+    if dip is None:
+        return ""
+    o = p["odds"]
+    odds = (_tile("Odds so far", f"{o['win']:.0%} won",
+                  f"{o['n']} past dips · {o['lose']:.0%} lost money · median {o['median']:+.0%}") if o["n"]
+            else _tile("Odds so far", _money(None), "No past dips judged yet."))
+    return _section("Dipped now", [
+        _tile("Buy no dearer than", pricing.money(dip["cap"]),
+              f"now {pricing.money(dip['now'])}, {plan.under(dip)} vs its 72h median"),
+        _tile("List at", pricing.money(dip["median"]), f"its 72h median; sell out by {plan.sell_by(p)}"),
+        odds],
+        f"{PLAN_NOTE}, {_plan_when(p)}. A dip wins at a net gain of 5% or more after the cut, sold at the "
+        "day-3 median. A rule, not a Recommendation.", "")
+
+
+def render_commodity(d, p=None):
+    """A Commodity's page; p, the trade plan (plan.json), adds the Dipped now tile when it's dipped."""
     e = html.escape
     body = (f'<nav><a href="../">← Market</a></nav>\n<h1>{e(d["name"])}</h1>\n'
             f'<p class="meta">Prices as of {_time(d["prices_as_of"])} · Alliance Market · item {d["item_id"]}</p>\n'
-            + "\n".join(f(d) for f in COMMODITY_SECTIONS)
+            + "\n".join(x for x in [_c_dipped(d, p), *(f(d) for f in COMMODITY_SECTIONS)] if x)
             + '\n<p class="foot">All figures are Alliance unless marked. Statistics only, not a Recommendation.</p>\n'
             + _json_script("commodity", _chart_data(d))
             + '\n<script src="../markers.js"></script>')  # the shared event markers (write_markers)
@@ -774,8 +827,8 @@ def write_market(site, data, cache_dir=None):
     root = Path(site) / "market"
     write_markers(root, data, loaded)
     for r in idx["items"]:
-        _write(root / str(r["item_id"]) / "index.html", render_commodity(market.commodity(loaded, r["item_id"])))
-    _write(root / "index.html", render_market(idx))
+        _write(root / str(r["item_id"]) / "index.html", render_commodity(market.commodity(loaded, r["item_id"]), p))
+    _write(root / "index.html", render_market(idx, p))
     return len(idx["items"])
 
 

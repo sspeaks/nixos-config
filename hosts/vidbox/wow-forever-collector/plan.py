@@ -174,9 +174,39 @@ def build(alliance, blackwater, name):
             "dec9": _dec9((("Alliance", alliance), ("Blackwater", blackwater)))}
 
 
-def _money(c):
+def money(c):
+    """The plan's prices as it prints them: 0.340g, 1.20g."""
     g = c / G
     return f"{g:.3f}g" if g < 1 else f"{g:.2f}g"
+
+
+_money = money
+
+
+def as_of(p):
+    """The plan's snapshot time, Pacific."""
+    return pricing.from_iso(p["as_of"]).astimezone(pricing.PACIFIC)
+
+
+def sell_by(p):
+    """The day a dip bought on this plan is sold out, as "Wed Dec 02"."""
+    return (as_of(p) + p["hold_hours"] * H).strftime("%a %b %d")
+
+
+DIPS_SHOWN = 5  # the digest's and the Market index's Dipped now rows: the top by Turnover
+
+
+def under(d):
+    """How far a dip's price is under its median, as "−30%"."""
+    return f"{d['now'] / d['median'] - 1:+.0%}".replace("-", pricing.MINUS)
+
+
+def odds_line(o):
+    """The dip rule's record so far, in one sentence."""
+    if not o["n"]:
+        return "No past dips judged yet."
+    return (f"{o['n']} past dips that were still there 3-8h later: {o['win']:.0%} made >= {WIN_NET:.0%}, "
+            f"{o['lose']:.0%} lost money, median {o['median']:+.0%} after the cut.")
 
 
 def _buy(levels, budget):
@@ -214,12 +244,11 @@ def markdown(p, budget=None):
         out += [f"| Commodity | ID | Now (5g Depth) | Buy up to | Units at or under that |{buy_heads} List at "
                 "| Sell by | Sold/day (Lower-Central) |", "|---" * (8 + 2 * bool(budget)) + "|"]
         for d in p["dips"]:
-            under = f"{d['now'] / d['median'] - 1:+.0%}".replace("-", pricing.MINUS)
             bought = ""
             if budget:
                 units, cost = _buy(d["levels_under_cap"], budget * G)
                 bought = f" {units} | {_money(cost)} |"
-            out.append(f"| {d['name']} | {d['item']} | {_money(d['now'])} ({under}) | {_money(d['cap'])} | "
+            out.append(f"| {d['name']} | {d['item']} | {_money(d['now'])} ({under(d)}) | {_money(d['cap'])} | "
                        f"{d['units_under_cap']} |{bought} {_money(d['median'])} | {sell_by} | "
                        f"{d['sold_lower']:.0f}-{d['sold_central']:.0f} |")
         out.append("")
