@@ -21,7 +21,7 @@
 }:
 
 let
-  version = "1.0.114";
+  version = "1.0.117";
 
   # Copilot's prebuilt WebView links to libxdo.so.3; nixpkgs xdotool 4 provides libxdo.so.4.
   xdotool_3 = xdotool.overrideAttrs (_: {
@@ -37,19 +37,19 @@ let
   sources = {
     "x86_64-linux" = {
       name = "github-copilot-${version}-linux-x64";
-      hash = "sha256-6Wh1FfbbI8BeVAP74ff1KD36WPdyQLthrJNb7TnzFyc=";
+      hash = "sha256-CAKHZxecKD34LRyosOuABOasjqnppdK5uC1S3Xubg34=";
     };
     "aarch64-linux" = {
       name = "github-copilot-${version}-linux-arm64";
-      hash = "sha256-bsIYbHvNPaNHWIxm6+ypIblWi4BLssnISWRHCewzU2w=";
+      hash = "sha256-1UhWAWbaL20fV9eASAJeXDEVwYBh5YFMSmfUOEgeS1s=";
     };
     "x86_64-darwin" = {
       name = "github-copilot-${version}-darwin-x64";
-      hash = "sha256-Sg3QanwV3MNVyW+FFpMfLM4cI70zYoFN2L/yAVRjEG8=";
+      hash = "sha256-5iPJOW7/T3yC3GkOuUOy6Ak/+ZgqLo8ZWL1G5iG8blQ=";
     };
     "aarch64-darwin" = {
       name = "github-copilot-${version}-darwin-arm64";
-      hash = "sha256-81fsZnnwXhLiOMmeuREvNCk612Jb7cKn55EiyHmIh7s=";
+      hash = "sha256-q5y/dwcHEuTNa6cdyWz1YQJCWs8x9yp59ObE8QUODHI=";
     };
   };
 
