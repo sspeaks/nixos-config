@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""The trade plan: Commodities dipped now on Alliance (with the dip rule's odds so far), and the
+Dec 9 buy check. Spec: .scratch/trade-plan/spec.md (Dip rule, Odds). Money in copper.
+
+Dip rule (fixed 2026-11-29, before any live dip trade):
+- a Commodity's 5g Depth price on Alliance is at least DIP under the median of its previous
+  LOOKBACK hours (at least MIN_PRESENT of those hours present);
+- it costs MIN_PRICE to MAX_PRICE and its Turnover (Central sold per day x price) is at least
+  MIN_TURNOVER;
+- buy no dearer than MAX_BUY x that median, list at the median, sell what's left after HOLD.
+The 5g ceiling is the one choice made after looking: dips above it broke even in the Nov 23-26 scan.
+
+Odds: every past dip (one per item per DEDUPE) still at least PERSIST under its median 3-8h later
+(what a once-a-day login catches), judged by its median price on day 3 after the 5% cut. A dip
+wins at a net gain of WIN_NET or more. Recomputed each run.
+
+Sizing (budget per Position, caps) stays in the trade-plan skill: it needs gold on hand and the
+trade log, which vidbox doesn't have.
+
+dashboard.py builds the plan with the Market pages (one archive load, on each new Commodity
+snapshot) and writes it with write(): <data>/plans/<Alliance stamp>.json.gz per run, and
+<data>/plans/latest.json (the newest).
+
+Ported from backtest/trade-plan/plan.py (retired). On 2026-11-29 both ran on the vidbox archive
+as of Sun Nov 29 16:26 PT with the same summary cache: the same odds (244 past dips, 61% won,
+30% lost, median +12%), the same five dips (now, cap, units under the cap, budget buy and cost,
+list at, sell by, sold per day) and the same twelve Dec 9 rows; only headings and the minus sign
+differed.
+
+Usage: plan.py --print FILE [BUDGET]
+                              print a plan.json (or .json.gz; - for stdin) as markdown; with a
+                              budget (gold per dip), what each dip buys
+       plan.py --build        build the plan from WOWF_DATA_DIR and print its JSON; writes no
+                              plan, but fills the summary cache (WOWF_PLAN_CACHE, default
+                              <data>/pricing-cache; a cold cache makes this slow)
+"""
+import datetime as dt
+import gzip
+import json
+import os
+import statistics
+import sys
+from pathlib import Path
+
+import pricing
+
+G = pricing.GOLD
+H = dt.timedelta(hours=1)
+
+DIP = 0.20                      # at least 20% under the median
+LOOKBACK = 72                   # hours of median before the dip
+MIN_PRESENT = 0.60              # share of those hours with a price
+MIN_PRICE, MAX_PRICE = 0.05 * G, 5 * G  # MIN_PRICE <= price < MAX_PRICE
+MIN_TURNOVER = 30 * G           # per day: Central sold per day x price
+MAX_BUY = 0.85                  # buy no dearer than 85% of the median
+HOLD = 72                       # hours: sell out what's left after this
+DEDUPE = 24                     # hours: one past dip per item per this, for the odds
+PERSIST = DIP / 2               # a past dip counts if still this far under 3-8h later
+PERSIST_HOURS = (3, 8)
+DAY3_MIN_POINTS = 12            # hours with a price on day 3, to judge a past dip
+WIN_NET = 0.05                  # a win: net return after the cut at least this
+CUT = pricing.CUT[pricing.ALLIANCE]
+
+DEC9 = {248821: "Demonsage", 248823: "Marefoil", 248822: "Death Lotus",
+        7068: "Elemental Fire", 13457: "Greater Fire Protection Potion", 7077: "Heart of Fire"}
+DEC9_BUY_DATES = ("2026-11-30", "2026-12-03", "2026-12-06")
+DEC9_RATIO = 1.10               # buy only at or under 110% of the 7-day low of daily Depth
+DEC9_DAYS = 7
+
+
+def _median_before(line, t):
+    prior = [q for (u, q) in line if t - LOOKBACK * H <= u < t and q]
+    return statistics.median(prior) if len(prior) >= LOOKBACK * MIN_PRESENT else None
+
+
+def _outcome(line, t, p, med, end):
+    """(net return selling at the day-3 median after the cut, still dipped 3-8h later), or None
+    when day 3 isn't in the archive yet (or too thin)."""
+    if t + HOLD * H > end:
+        return None
+    day3 = [q for (u, q) in line if t + (HOLD - 24) * H < u <= t + HOLD * H and q]
+    if len(day3) < DAY3_MIN_POINTS:
+        return None
+    still = [q for (u, q) in line if t + PERSIST_HOURS[0] * H <= u <= t + PERSIST_HOURS[1] * H and q]
+    persisted = bool(still) and statistics.median(still) <= (1 - PERSIST) * med
+    return statistics.median(day3) * (1 - CUT) / p - 1, persisted
+
+
+def _dips(m):
+    """([(item, now, median, Sold)] dipped in the newest snapshot, [net return of each judged
+    past dip that persisted]) over the Commodities that qualify now (price band, Turnover)."""
+    sold = m.sold_per_day_all(m.newest, "commodities")
+    now, history = [], []
+    for item, line in m.depth_line.items():
+        s = sold.get(item)
+        if not s or not line or not line[-1][1] or line[-1][0] != m.newest:
+            continue
+        px = line[-1][1]
+        if not (MIN_PRICE <= px < MAX_PRICE) or s.central * px < MIN_TURNOVER:
+            continue
+        last = None
+        for t, p in line:
+            if not p:
+                continue
+            med = _median_before(line, t)
+            if med is None or p > (1 - DIP) * med:
+                continue
+            if t == m.newest:
+                now.append((item, p, med, s))
+            if last and t - last < DEDUPE * H:
+                continue
+            last = t
+            o = _outcome(line, t, p, med, m.newest)
+            if o and o[1]:
+                history.append(o[0])
+    return now, history
+
+
+def _odds(history):
+    n = len(history)
+    if not n:
+        return {"n": 0, "win": None, "lose": None, "median": None}
+    return {"n": n, "win": sum(r >= WIN_NET for r in history) / n, "lose": sum(r < 0 for r in history) / n,
+            "median": statistics.median(history)}
+
+
+def _dip_row(m, item, p, med, s, name):
+    cap = MAX_BUY * med
+    levels = []  # [[unit price, units]] at or under the cap, cheapest first, one per price
+    for price, q in m.levels(item) or []:
+        if price <= cap:
+            if levels and levels[-1][0] == price:
+                levels[-1][1] += q
+            else:
+                levels.append([price, q])
+    return {"item": item, "name": name(item), "now": p, "median": round(med), "cap": int(cap),
+            "units_under_cap": sum(q for _, q in levels), "levels_under_cap": levels,
+            "sold_lower": s.lower, "sold_central": s.central}
+
+
+def _dec9(markets):
+    rows = []
+    for item in DEC9:
+        for label, mk in markets:
+            row = {"item": item, "name": DEC9[item], "market": label, "now": None, "low_7d": None,
+                   "ratio": None, "passes": None}
+            rows.append(row)
+            line = mk.depth_line.get(item) or []
+            if not line or line[-1][0] != mk.newest or not line[-1][1]:
+                continue
+            row["now"] = line[-1][1]
+            days = {}
+            for t, p in line:
+                if p:
+                    days.setdefault(t.astimezone(pricing.PACIFIC).date(), []).append(p)
+            d0 = mk.newest.astimezone(pricing.PACIFIC).date()
+            prev = [statistics.median(v) for d, v in days.items() if d0 - dt.timedelta(days=DEC9_DAYS) <= d < d0]
+            if not prev:
+                continue
+            low = min(prev)
+            row.update(low_7d=low, ratio=row["now"] / low, passes=row["now"] <= DEC9_RATIO * low)
+    return rows
+
+
+def build(alliance, blackwater, name):
+    """The plan (shape in plan.json; see dashboard.py) from the Alliance and Blackwater Commodity
+    Markets (pricing.Market); name(item) gives a Commodity's name."""
+    if alliance.newest is None:
+        return None
+    now, history = _dips(alliance)
+    dips = [_dip_row(alliance, *r, name) for r in sorted(now, key=lambda r: -r[3].central * r[1])]
+    return {"as_of": pricing.iso(alliance.newest), "odds": _odds(history), "dips": dips,
+            "hold_hours": HOLD, "dec9_buy_dates": list(DEC9_BUY_DATES),
+            "dec9": _dec9((("Alliance", alliance), ("Blackwater", blackwater)))}
+
+
+def _money(c):
+    g = c / G
+    return f"{g:.3f}g" if g < 1 else f"{g:.2f}g"
+
+
+def _buy(levels, budget):
+    """(units, copper) that `budget` copper buys from levels, cheapest first, whole units."""
+    units = cost = 0
+    for price, q in levels:
+        k = min(q, int((budget - cost) // price))
+        units, cost = units + k, cost + k * price
+        if k < q:
+            break
+    return units, cost
+
+
+def markdown(p, budget=None):
+    """The plan as the trade-plan skill reads it: odds, dips, the Dec 9 check. With a budget
+    (gold per dip), each dip also says what it buys from the cheapest listing up to the cap."""
+    if p is None:
+        return "No Alliance Commodity snapshot in the archive.\n"
+    newest = pricing.from_iso(p["as_of"])
+    local = newest.astimezone(pricing.PACIFIC)
+    out = [f"# Trade plan, archive as of {local:%a %b %d %H:%M} PT\n", "## Dips: the odds so far\n"]
+    o = p["odds"]
+    if o["n"]:
+        out.append(f"{o['n']} past dips that were still there 3-8h later: **{o['win']:.0%} made >= {WIN_NET:.0%}**, "
+                   f"**{o['lose']:.0%} lost money**, median **{o['median']:+.0%}** after the cut "
+                   "(sold at the day-3 median).\n")
+    else:
+        out.append("No judged dips yet.\n")
+    out.append("## Dipped now\n")
+    if not p["dips"]:
+        out.append(f"Nothing is dipped right now (>= {DIP:.0%} under its {LOOKBACK}h median).\n")
+    else:
+        sell_by = (local + p["hold_hours"] * H).strftime("%a %b %d")
+        buy_heads = f" Buy ({budget:g}g) | Cost |" if budget else ""
+        out += [f"| Commodity | ID | Now (5g Depth) | Buy up to | Units at or under that |{buy_heads} List at "
+                "| Sell by | Sold/day (Lower-Central) |", "|---" * (8 + 2 * bool(budget)) + "|"]
+        for d in p["dips"]:
+            under = f"{d['now'] / d['median'] - 1:+.0%}".replace("-", pricing.MINUS)
+            bought = ""
+            if budget:
+                units, cost = _buy(d["levels_under_cap"], budget * G)
+                bought = f" {units} | {_money(cost)} |"
+            out.append(f"| {d['name']} | {d['item']} | {_money(d['now'])} ({under}) | {_money(d['cap'])} | "
+                       f"{d['units_under_cap']} |{bought} {_money(d['median'])} | {sell_by} | "
+                       f"{d['sold_lower']:.0f}-{d['sold_central']:.0f} |")
+        out.append("")
+    today = local.date().isoformat()
+    out += ["## Dec 9 buy check (110% rule)\n",
+            f"Buy dates {', '.join(p['dec9_buy_dates'])}; today is {today}"
+            f"{' (a buy date)' if today in p['dec9_buy_dates'] else ' (not a buy date: for reference)'}.\n",
+            "| Commodity | Market | Now (5g Depth) | 7-day low of daily Depth | Now / low | Passes |",
+            "|---|---|---|---|---|---|"]
+    for r in p["dec9"]:
+        if r["now"] is None:
+            out.append(f"| {r['name']} | {r['market']} | not listed | | | |")
+        elif r["low_7d"] is None:
+            out.append(f"| {r['name']} | {r['market']} | {_money(r['now'])} | no history | | |")
+        else:
+            out.append(f"| {r['name']} | {r['market']} | {_money(r['now'])} | {_money(r['low_7d'])} | "
+                       f"{r['ratio']:.2f} | {'yes' if r['passes'] else 'no'} |")
+    return "\n".join(out) + "\n"
+
+
+def write(data, p):
+    """Keep the plan as <data>/plans/<Alliance stamp>.json.gz (one per Alliance snapshot: a later
+    build from the same one, after a Blackwater snapshot, replaces it) and plans/latest.json."""
+    root = Path(data) / "plans"
+    root.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(p, separators=(",", ":"))
+    stamp = pricing.from_iso(p["as_of"]).strftime("%Y%m%dT%H%M%SZ")
+    for path, body in ((root / f"{stamp}.json.gz", gzip.compress(text.encode())),
+                       (root / "latest.json", text.encode())):
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.part")
+        tmp.write_bytes(body)
+        tmp.replace(path)
+
+
+def _read(path):
+    if path == "-":
+        return json.load(sys.stdin)
+    body = Path(path).read_bytes()
+    return json.loads(gzip.decompress(body) if path.endswith(".gz") else body)
+
+
+def main(argv):
+    if argv[:1] == ["--print"] and len(argv) in (2, 3):
+        sys.stdout.write(markdown(_read(argv[1]), float(argv[2]) if len(argv) == 3 else None))
+        return 0
+    if argv == ["--build"]:
+        import market
+        data = Path(os.environ.get("WOWF_DATA_DIR") or Path.home() / "wow-forever-data")
+        loaded = market.load(data, os.environ.get("WOWF_PLAN_CACHE") or data / "pricing-cache")
+        json.dump(build(loaded.alliance, loaded.blackwater, loaded.name), sys.stdout)
+        return 0
+    print(__doc__, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

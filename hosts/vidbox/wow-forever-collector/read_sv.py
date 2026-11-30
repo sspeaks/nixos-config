@@ -5,6 +5,7 @@ or answer one question.
   python3 read_sv.py <ForeverScribe.lua> json
   python3 read_sv.py <ForeverScribe.lua> recipes [Blacksmithing]
   python3 read_sv.py <ForeverScribe.lua> bags [Cornin]
+  python3 read_sv.py <ForeverScribe.lua> trades [since]   (since: epoch or UTC 2026-11-22[T01:15])
   python3 read_sv.py <ForeverScribe.lua> request items 12360 12359   (game must be closed)
 """
 import json, re, sys, time
@@ -80,6 +81,25 @@ def print_bags(db, only=None):
             sell = f"sells {s['sellCopper']}c each" if s.get("sellCopper") is not None else "sell price unknown"
             print(f"  bag {s['bag']} slot {s['slot']}: {s.get('count')}x {item}{bound}, {sell}")
 
+def parse_since(s):
+    """An epoch, or a UTC date/time like 2026-11-22 or 2026-11-22T01:15."""
+    if s.isdigit(): return int(s)
+    import calendar
+    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
+        try: return calendar.timegm(time.strptime(s.rstrip("Z"), fmt))
+        except ValueError: pass
+    raise SystemExit(f"since: not a date, time or epoch: {s!r}")
+
+def trades(db, since=None):
+    """ForeverScribeDB.trades, oldest first, each with a UTC "time" next to its epoch "at"."""
+    out = []
+    for t in sorted(db.get("trades") or [], key=lambda t: t.get("at", 0)):
+        if since is not None and t.get("at", 0) < since: continue
+        t = dict(t)
+        t["time"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t.get("at", 0)))
+        out.append(t)
+    return out
+
 if __name__ == "__main__":
     path, cmd, *rest = sys.argv[1:]
     if cmd == "request":
@@ -100,3 +120,5 @@ if __name__ == "__main__":
         print(json.dumps({"api": db.get("api"), "errors": db.get("errors")}, indent=1))
     elif cmd == "bags":
         print_bags(db, rest[0] if rest else None)
+    elif cmd == "trades":
+        print(json.dumps(trades(db, parse_since(rest[0]) if rest else None), indent=1))

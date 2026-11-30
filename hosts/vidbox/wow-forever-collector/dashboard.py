@@ -13,7 +13,8 @@ Spec: .scratch/inventory-dashboard/spec.md (Pieces 2 and 3). Runs every minute o
   3. Write the static site to <data>/inventory/site/ (index.html, <Character>/index.html).
      When a price snapshot arrived since the Market was last built, also write the Market
      section (market/index.html: every Commodity; market/<item id>/index.html: one Commodity
-     page each; both from market.py, one archive load). A save alone doesn't rebuild it.
+     page each; both from market.py), and the trade plan (plan.py: <data>/plans/), all from
+     one archive load. A save alone doesn't rebuild them.
   4. If the pull reached the PC, push Prices.lua (the same Suggestions) into ForeverScribe's
      add-on folder for the tooltip. The PC side is addon/wowpc-gate.sh.
 
@@ -45,6 +46,7 @@ from read_sv import parse  # noqa: E402
 
 import events  # noqa: E402
 import market  # noqa: E402
+import plan  # noqa: E402
 import pricing  # noqa: E402
 
 # The PC side is addon/wowpc-gate.sh, the forced command on vidbox's key: it only answers
@@ -601,9 +603,13 @@ def render_commodity(d):
 
 
 def write_market(site, data, cache_dir=None):
-    """Write <site>/market/index.html and market/<item id>/index.html for every Commodity, from
-    one load of the archive. Returns the number of Commodities."""
+    """Write <site>/market/index.html and market/<item id>/index.html for every Commodity, and
+    the trade plan (plan.write: <data>/plans/), from one load of the archive. Returns the number
+    of Commodities."""
     loaded = market.load(data, cache_dir)
+    p = plan.build(loaded.alliance, loaded.blackwater, loaded.name)
+    if p:
+        plan.write(data, p)
     idx = market.index(data, loaded=loaded)
     root = Path(site) / "market"
     write_markers(root, data, loaded)
@@ -737,7 +743,7 @@ def newest_market_snapshots(data):
 
 # What the site is built by: a deploy that changes any of these rebuilds the site and the Market
 # on the next run instead of waiting for the next snapshot.
-CODE_FILES = ("dashboard.py", "dashboard.css", "dashboard.js", "market.py", "pricing.py", "events.py")
+CODE_FILES = ("dashboard.py", "dashboard.css", "dashboard.js", "market.py", "pricing.py", "events.py", "plan.py")
 
 
 def code_version():
