@@ -26,7 +26,7 @@ in
               };
             };
           };
-          pylsp.enable = false;
+          pylsp.enable = true;
           # Rust is handled by rustaceanvim below; enabling both attaches two clients
         };
         # gd/gD/gt/gi go through snacks pickers, see keymaps below
