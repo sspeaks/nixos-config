@@ -1,3 +1,9 @@
+# Maintenance:
+#   - rust-toolchain.toml raised past rust-overlay's newest release: `nix flake update rust-overlay`.
+#   - Cargo.lock changed: nothing, unless a git dependency appears; then add its hash under
+#     `cargoLock.outputHashes` in default.nix.
+#   - The build reads a new top-level file or directory (build.rs, proto/, ...): add it to `src`
+#     in default.nix. Nix also sees only git-tracked files, so `git add` first.
 {
   description = "Bootstrap a Rust project with a pinned rust-overlay toolchain";
   inputs = {
@@ -15,16 +21,27 @@
           inherit system;
           overlays = [ rust-overlay.overlays.default ];
         };
-        # Matching rust-src and rust-analyzer enable standard-library completion.
-        toolchain = pkgs.rust-bin.stable.latest.default.override {
-          extensions = [ "rust-src" "rust-analyzer" ];
-          # Additional compilation targets; running them may require emulation.
-          # targets = [ "x86_64-unknown-linux-gnu" ];
-        };
+        # The same toolchain rustup would install, so Nix and non-Nix builds agree.
+        toolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+        package = import ./default.nix { inherit pkgs toolchain; };
       in
       {
-        packages.default = import ./default.nix { inherit pkgs toolchain; };
+        packages.default = package;
         devShells.default = import ./shell.nix { inherit pkgs toolchain; };
+        # `nix flake check`: the build runs `cargo test`; these add the lint and format gates.
+        checks = {
+          inherit package;
+          clippy = package.overrideAttrs (old: {
+            pname = "${old.pname}-clippy";
+            buildPhase = "cargo clippy --all-targets --locked -- -D warnings";
+            doCheck = false;
+            installPhase = "touch $out";
+          });
+          fmt = pkgs.runCommand "${package.pname}-fmt" { nativeBuildInputs = [ toolchain ]; } ''
+            cargo fmt --check --manifest-path ${package.src}/Cargo.toml
+            touch $out
+          '';
+        };
         formatter = pkgs.nixpkgs-fmt;
       });
 }

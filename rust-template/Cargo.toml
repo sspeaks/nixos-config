@@ -1,6 +1,17 @@
 [package]
 name = "rust-template"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.100"
+publish = false
 
 [dependencies]
+
+[lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+# A `_` arm on an enum would silently take a variant added later; name every variant instead.
+wildcard_enum_match_arm = "deny"

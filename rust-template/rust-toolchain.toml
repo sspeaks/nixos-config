@@ -1,0 +1,8 @@
+# The one place the compiler is pinned: rustup and the Nix flake both read it.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+# rust-src and rust-analyzer match the compiler, for standard-library completion.
+components = ["rustfmt", "clippy", "rust-src", "rust-analyzer"]
+# Additional compilation targets; running them may require emulation.
+# targets = ["x86_64-unknown-linux-gnu"]
