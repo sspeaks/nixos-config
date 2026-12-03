@@ -9,6 +9,7 @@
     ../common/global
     ../common/users/sspeaks
     ../common/users/sspeaks/authorized-keys.nix
+    ../common/wg-edge-psk.nix
     # Share the disk layout and Pi 4 kernel workaround with nixpi.
     ../nixpi/hardware-config.nix
     # Keep Wi-Fi client access without enabling the router's AP.
@@ -41,6 +42,13 @@
     owner = "root";
   };
 
+  sops.secrets.wg-edge-psk = lib.mkIf config.wgEdge.presharedKeys {
+    format = "yaml";
+    sopsFile = ../../secrets/nixpi.yaml;
+    mode = "0400";
+    owner = "root";
+  };
+
   networking.wireguard.enable = true;
   networking.wireguard.interfaces.wg-edge = {
     ips = [ "10.10.0.3/32" ];
@@ -56,6 +64,7 @@
         # Parallel edge tunnels permit DNS-only cutover/rollback.
         publicKey = "Sbm2/JkGPNO9LEsrI2oJSHZNIxoOCsf/2l8jwm6AtHM=";
         endpoint = "20.83.103.87:51820";
+        presharedKeyFile = lib.mkIf config.wgEdge.presharedKeys config.sops.secrets.wg-edge-psk.path;
         allowedIPs = [ "10.10.0.4/32" ];
         persistentKeepalive = 25;
       }

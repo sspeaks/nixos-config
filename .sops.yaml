@@ -1,3 +1,7 @@
+# Every recipient below is X25519, which NSA's Dec 2026 advisory treats as
+# weakened, and these ciphertexts are public. Add each identity's age1pq1...
+# recipient beside it (age-keygen -pq; hosts get one from hosts/common/sops.nix),
+# re-encrypt with scripts/sops/updateAllKeys.sh, then drop the X25519 ones.
 keys:
   users:
     - &sspeaks age1ngm5476nk6y7vqqj0anwqsf3vr4yw6ppr0wn20prrp6zv96g4fuswqzrlv

@@ -218,10 +218,13 @@ Secrets are managed with [sops-nix](https://github.com/Mic92/sops-nix) using age
 
 ### Adding a new host's key
 
-1. Get the host's age key from its SSH host key:
+1. Get the host's post-quantum age recipient, which activation generates in
+   `hosts/common/sops.nix`:
    ```bash
-   ssh-to-age -i /etc/ssh/ssh_host_ed25519_key.pub
+   sudo age-keygen -y /var/lib/sops-nix/key.txt | grep age1pq
    ```
+   The SSH-derived X25519 recipient (`ssh-to-age -i
+   /etc/ssh/ssh_host_ed25519_key.pub`) is classical only; do not add new ones.
 2. Add the key to `.sops.yaml` under `keys.hosts`
 3. Add the host to the relevant `creation_rules` entries
 4. Re-encrypt affected secret files:

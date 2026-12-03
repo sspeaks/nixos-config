@@ -9,5 +9,12 @@ fi
 DEFAULT_SECRETS="secrets.yaml"
 SECRETS_FILE="${1:-$DEFAULT_SECRETS}"
 
-SOPS_AGE_KEY="$(sudo cat /etc/ssh/ssh_host_ed25519_key | ssh-to-age -private-key)" sops -r -i "$SECRETS_FILE"
+# The SSH-derived X25519 identity plus the post-quantum one from sops.nix.
+host_age_keys() {
+  sudo cat /etc/ssh/ssh_host_ed25519_key | ssh-to-age -private-key
+  echo
+  sudo cat /var/lib/sops-nix/key.txt 2>/dev/null || true
+}
+
+SOPS_AGE_KEY="$(host_age_keys)" sops -r -i "$SECRETS_FILE"
 

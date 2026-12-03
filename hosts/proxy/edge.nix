@@ -20,6 +20,9 @@ let
 in
 {
   sops.secrets.proxy-wg-private-key = sopsFileLocation;
+  sops.secrets.wg-edge-psk-nixpi5 = lib.mkIf config.wgEdge.presharedKeys sopsFileLocation;
+  sops.secrets.wg-edge-psk-nixpi4-bare = lib.mkIf config.wgEdge.presharedKeys sopsFileLocation;
+  sops.secrets.wg-edge-psk-vidbox = lib.mkIf config.wgEdge.presharedKeys sopsFileLocation;
   sops.secrets.serial-rescue-password-hash = sopsFileLocation // {
     neededForUsers = true;
   };
@@ -41,16 +44,22 @@ in
         # nixpi5 — Authentik, Home Assistant
         publicKey = "CGbdDbPaUhkWR7bwwxixBNGbI7/fxA9Hf2gSKB4Y6R0=";
         allowedIPs = [ "10.10.0.2/32" ];
+        presharedKeyFile = lib.mkIf config.wgEdge.presharedKeys
+          config.sops.secrets.wg-edge-psk-nixpi5.path;
       }
       {
         # nixpi4-bare — pogbot, boggle
         publicKey = "i6lFAchjSAx0zohEa2mm/qJ4JGL36HYXuQqNsQ3Jk38=";
         allowedIPs = [ "10.10.0.3/32" ];
+        presharedKeyFile = lib.mkIf config.wgEdge.presharedKeys
+          config.sops.secrets.wg-edge-psk-nixpi4-bare.path;
       }
       {
         # vidbox — video and ai-coaching
         publicKey = "jTa6Da0QXwj7tg9nE2MM99CYIl6AufCztXCwTTR11x8=";
         allowedIPs = [ "10.10.0.5/32" ];
+        presharedKeyFile = lib.mkIf config.wgEdge.presharedKeys
+          config.sops.secrets.wg-edge-psk-vidbox.path;
       }
     ];
   };
@@ -91,6 +100,11 @@ in
 
   services.caddy = {
     enable = true;
+    # Caddy's default ECDSA P-256 certificate key is on NSA's not-approved list
+    # (Dec 2026 advisory); RSA also hedges further attacks on 256-bit curves.
+    globalConfig = ''
+      key_type rsa4096
+    '';
     acmeCA = lib.mkIf useStagingACME
       "https://acme-staging-v02.api.letsencrypt.org/directory";
 
