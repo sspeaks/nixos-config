@@ -5,6 +5,7 @@
     ../common/global
     ../common/users/sspeaks
     ../common/users/sspeaks/authorized-keys.nix
+    ../common/wg-edge-psk.nix
     ../../modules/azure-serial-console.nix
     ./edge.nix
     inputs.home-manager.nixosModules.home-manager

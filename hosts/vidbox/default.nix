@@ -16,6 +16,7 @@ in
     ../common/global
     ../common/users/sspeaks
     ../common/users/sspeaks/authorized-keys.nix
+    ../common/wg-edge-psk.nix
     ./hardware-configuration.nix
     ./ai-coaching.nix
     ./todo-tui.nix
@@ -63,6 +64,10 @@ in
       owner = "root";
       mode = "0400";
     };
+    wg-edge-psk = lib.mkIf config.wgEdge.presharedKeys (sopsFileLocation // {
+      owner = "root";
+      mode = "0400";
+    });
   };
 
   # Preserve the `vid-stream` container and restic password to retain access
@@ -97,6 +102,7 @@ in
         # proxy
         publicKey = "Sbm2/JkGPNO9LEsrI2oJSHZNIxoOCsf/2l8jwm6AtHM=";
         endpoint = "20.83.103.87:51820";
+        presharedKeyFile = lib.mkIf config.wgEdge.presharedKeys config.sops.secrets.wg-edge-psk.path;
         # Edge address only, never a route to the home LAN.
         allowedIPs = [ "${edgeAddress}/32" ];
         persistentKeepalive = 25;

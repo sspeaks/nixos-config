@@ -5,6 +5,7 @@
     ../common/global
     ../common/users/sspeaks
     ../common/users/sspeaks/authorized-keys.nix
+    ../common/wg-edge-psk.nix
     inputs.home-manager.nixosModules.home-manager
     ./hardware-configuration.nix
     inputs.determinate.nixosModules.default
@@ -41,6 +42,13 @@
 
   # Dial static edge addresses from home; keepalives preserve the NAT mapping.
   sops.secrets.wg-edge-private-key = {
+    format = "yaml";
+    sopsFile = ../../secrets/nixpi5.yaml;
+    mode = "0400";
+    owner = "root";
+  };
+
+  sops.secrets.wg-edge-psk = lib.mkIf config.wgEdge.presharedKeys {
     format = "yaml";
     sopsFile = ../../secrets/nixpi5.yaml;
     mode = "0400";
@@ -113,6 +121,7 @@
         # needs a distinct allowedIPs address.
         publicKey = "Sbm2/JkGPNO9LEsrI2oJSHZNIxoOCsf/2l8jwm6AtHM=";
         endpoint = "20.83.103.87:51820";
+        presharedKeyFile = lib.mkIf config.wgEdge.presharedKeys config.sops.secrets.wg-edge-psk.path;
         allowedIPs = [ "10.10.0.4/32" ];
         persistentKeepalive = 25;
       }
