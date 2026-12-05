@@ -232,11 +232,19 @@ def _share(copper, quantity, held):
     return (copper * held * 2 + quantity) // (2 * quantity)  # half up, in integers, as Pnl.lua does
 
 
-def _strategy_from_plan(item, plan_):
+def _strategy_from_plan(item, plan_, unit=None):
+    """(strategy, target) of a buy with no logged row: a dip if the plan listed it as dipped, or
+    watched it (trade-plan ticket 07) and it was bought at or under the watch cap (unit: copper per
+    unit, None if unknown); the median is the target."""
     if item in plan.DEC9:
         return "Dec 9", None
     dip = next((d for d in (plan_ or {}).get("dips") or [] if d["item"] == item), None)
-    return ("dip", dip["median"]) if dip else ("other", None)
+    if dip:
+        return "dip", dip["median"]
+    w = next((w for w in (plan_ or {}).get("watch") or [] if w["item"] == item), None)
+    if w and unit is not None and unit <= w["cap"]:
+        return "dip", w["median"]
+    return "other", None
 
 
 def _ending(p):
@@ -270,8 +278,8 @@ def positions(fills, log=(), plan_at=None, skip=()):
 
     A Position takes its strategy and target from the logged row of its first buy; without one,
     from the plan as of that buy (plan_at(epoch) -> the newest plans/ plan at or before it, or
-    None): a dip if the plan listed it as dipped (its median is the target), Dec 9 for a Dec 9
-    Commodity.
+    None): a dip if the plan listed it as dipped, or watched it and the buy was at or under the
+    watch cap (its median is the target), Dec 9 for a Dec 9 Commodity.
 
     skip: buy fills that aren't trades ({item, at}: not_trades(), or Plan.lua's notTrades), left
     out with the posts and sales of their item that no other Position holds."""
@@ -288,7 +296,8 @@ def positions(fills, log=(), plan_at=None, skip=()):
                 plan_ = plan_at(t["at"]) if plan_at else None
                 strategy, target = row.get("strategy"), row.get("target")
                 if not row:
-                    strategy, target = _strategy_from_plan(t.get("itemId"), plan_)
+                    unit = t["copper"] / t["quantity"] if t.get("copper") and t.get("quantity") else None
+                    strategy, target = _strategy_from_plan(t.get("itemId"), plan_, unit)
                 p = {"item": t.get("itemId"), "name": t.get("name"), "opened": t["at"], "closed": None,
                      "bought": 0, "held": 0, "cost": 0, "proceeds": 0, "deposits": 0, "strategy": strategy,
                      "why": row.get("why"), "target": target, "last_list": None, "last_sale": None,

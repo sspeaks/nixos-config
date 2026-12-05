@@ -796,7 +796,7 @@ def _c_dipped(d, p):
     short = plan.odds_short(p["odds"])
     odds = _tile("Odds so far", *short) if short else _tile("Odds so far", _money(None), plan.odds_line(p["odds"]))
     return _section("Dipped now", [
-        _tile("Buy no dearer than", pricing.money(dip["cap"]),
+        _tile("Pay at most", pricing.money(dip["cap"]),
               f"now {pricing.money(dip['now'])}, {plan.under(dip)} vs its 72h median"),
         _tile("List at", pricing.money(dip["median"]), f"its 72h median; sell out by {plan.sell_by(p)}"),
         odds],
@@ -900,9 +900,19 @@ def push(text, ssh):
     raise PushError(f"ssh exited {p.returncode}: {err[-500:]}")
 
 
-def prices_lua(inv, generated_at):
+def latest_plan(data):
+    """The newest trade plan (plan.write's plans/latest.json), or None."""
+    try:
+        return json.loads((Path(data) / "plans" / "latest.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def prices_lua(inv, generated_at, plan_=None):
     """Prices.lua text: ForeverScribePrices = {generatedAt, pricesAsOf (unix secs or nil),
-    items = {[itemId] = {suggestion, reason, listPrice (copper or nil), bw ("BW +N%" or nil)}}}.
+    items = {[itemId] = {suggestion, reason, listPrice (copper or nil), bw ("BW +N%" or nil)}},
+    watchAsOf (unix secs or nil), watch = {[itemId] = {name, cap, median, units}}}: watch is the
+    plan's standing dip caps (plan_, a plan.json; trade-plan ticket 07), for the in-game snipe list.
     One entry per item ID across all characters and open Positions out of the bags (so /fs pnl
     can value them); a tradable copy wins over a soulbound or quest one, since that's the copy
     with a price."""
@@ -921,6 +931,12 @@ def prices_lua(inv, generated_at):
     for i, (_, r) in sorted(best.items()):
         lines.append(f"    [{int(i)}] = {{ suggestion = {_lua_str(r['suggestion'])}, reason = {_lua_str(r['reason'])}, "
                      f"listPrice = {_lua_val(r['list_price'])}, bw = {_lua_val(r['bw_badge'])} }},")
+    lines.append("  },")
+    watch = (plan_ or {}).get("watch") or []
+    lines += [f"  watchAsOf = {_epoch(plan_['as_of']) if watch else 'nil'},", "  watch = {"]
+    for w in watch:
+        lines.append(f"    [{int(w['item'])}] = {{ name = {_lua_str(w['name'])}, cap = {int(w['cap'])}, "
+                     f"median = {int(w['median'])}, units = {int(w['units'])} }},")
     lines += ["  },", "}", ""]
     return "\n".join(lines)
 
@@ -1060,7 +1076,7 @@ def run(data, ssh, hold=None, today=None, now=None):
         state["sv_mtime"] = mtime
         if inv:  # PC on: refresh the tooltip's prices too
             try:
-                print(f"push Prices.lua: {push(prices_lua(inv, time.time()), ssh)}")
+                print(f"push Prices.lua: {push(prices_lua(inv, time.time(), latest_plan(data)), ssh)}")
                 state["pushed"] = snapshot
             except PushError as e:
                 failed = e

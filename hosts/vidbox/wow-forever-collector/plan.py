@@ -7,7 +7,7 @@ Dip rule (fixed 2026-11-29, before any live dip trade):
   LOOKBACK hours (at least MIN_PRESENT of those hours present);
 - it costs MIN_PRICE to MAX_PRICE and its Turnover (Central sold per day x price) is at least
   MIN_TURNOVER;
-- buy no dearer than MAX_BUY x that median, list at the median, sell what's left after HOLD.
+- buy paying at most MAX_BUY x that median, list at the median, sell what's left after HOLD.
 The 5g ceiling is the one choice made after looking: dips above it broke even in the Nov 23-26 scan.
 
 Odds: every past dip (one per item per DEDUPE) still at least PERSIST under its median 3-8h later
@@ -56,12 +56,20 @@ LOOKBACK = 72                   # hours of median before the dip
 MIN_PRESENT = 0.60              # share of those hours with a price
 MIN_PRICE, MAX_PRICE = 0.05 * G, 5 * G  # MIN_PRICE <= price < MAX_PRICE
 MIN_TURNOVER = 30 * G           # per day: Central sold per day x price
-MAX_BUY = 0.85                  # buy no dearer than 85% of the median
+MAX_BUY = 0.85                  # pay at most 85% of the median
 HOLD = 72                       # hours: sell out what's left after this
 DEDUPE = 24                     # hours: one past dip per item per this, for the odds
 PERSIST = DIP / 2               # a past dip counts if still this far under 3-8h later
 PERSIST_HOURS = (3, 8)
 DAY3_MIN_POINTS = 12            # hours with a price on day 3, to judge a past dip
+# The watch list (trade-plan ticket 07): a standing cap for every Commodity the rule covers, so the
+# player can snipe a dip that opens between plans. Cap at the dip trigger, so anything under it is
+# a dip by the rule's own threshold. Units by sizing v2 (spec), the skill's per-dip budget.
+WATCH_CAP = 1 - DIP             # 80% of the 72h median
+SNIPE_BUDGET = 7 * G            # sizing v2: per dip Position
+SPIKE_RATIO = 1.3               # as the skill's trend.py: 72h median vs the 96h before it
+SPIKE_BEFORE = 96
+WATCH_MAX = 100                 # top by Turnover: 369 qualified on 2026-12-05, minutes per Auctionator sweep
 WIN_NET = 0.05                  # a win: net return after the cut at least this
 CUT = pricing.CUT[pricing.ALLIANCE]
 
@@ -151,6 +159,37 @@ def _dip_row(m, item, p, med, s, name):
             "sold_lower": s.lower, "sold_central": s.central}
 
 
+def _spiking(line, t):
+    """The 72h median before t is SPIKE_RATIO or more above the SPIKE_BEFORE hours before that
+    (the skill's spike check): a dip under it is likely a spike wearing off. False without history."""
+    recent = [q for (u, q) in line if t - LOOKBACK * H < u <= t and q]
+    before = [q for (u, q) in line if t - (LOOKBACK + SPIKE_BEFORE) * H < u <= t - LOOKBACK * H and q]
+    return bool(recent and before) and statistics.median(recent) >= SPIKE_RATIO * statistics.median(before)
+
+
+def _watch(m, name):
+    """[{item, name, median, cap, units, sold_lower}]: the WATCH_MAX Commodities with the most
+    Turnover whose newest price qualifies (band and Turnover at the cap) with a 72h median, not
+    spiking. units: SNIPE_BUDGET at the cap,
+    trimmed to a tenth of Lower sold per day (at least 1)."""
+    sold = m.sold_per_day_all(m.newest, "commodities")
+    rows = []
+    for item, line in m.depth_line.items():
+        if not line or line[-1][0] != m.newest or not line[-1][1]:
+            continue
+        s = sold.get(item)
+        med = _median_before(line, m.newest + H)  # the 72h up to and including now
+        if med is None or not _qualifies(WATCH_CAP * med, s) or _spiking(line, m.newest):
+            continue
+        cap = int(WATCH_CAP * med)
+        if cap < 1:
+            continue
+        units = max(1, min(int(SNIPE_BUDGET // cap), int(s.lower / 10)))
+        rows.append((s.central * med, {"item": item, "name": name(item), "median": round(med), "cap": cap,
+                                       "units": units, "sold_lower": s.lower}))
+    return [r for _, r in sorted(rows, key=lambda r: -r[0])][:WATCH_MAX]
+
+
 def _dec9(markets):
     rows = []
     for item in DEC9:
@@ -183,7 +222,7 @@ def build(alliance, blackwater, name):
     now, history = _dips(alliance)
     dips = [_dip_row(alliance, *r, name) for r in sorted(now, key=lambda r: -r[3].central * r[1])]
     return {"as_of": pricing.iso(alliance.newest), "odds": _odds(history), "dips": dips,
-            "hold_hours": HOLD, "dec9_buy_dates": list(DEC9_BUY_DATES),
+            "hold_hours": HOLD, "dec9_buy_dates": list(DEC9_BUY_DATES), "watch": _watch(alliance, name),
             "dec9": _dec9((("Alliance", alliance), ("Blackwater", blackwater)))}
 
 
