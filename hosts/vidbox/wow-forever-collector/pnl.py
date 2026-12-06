@@ -270,12 +270,14 @@ def _share(copper, quantity, held):
 def _strategy_from_plan(item, plan_, unit=None):
     """(strategy, target) of a buy with no logged row: a dip if the plan listed it as dipped, or
     watched it (trade-plan ticket 07) and it was bought at or under the watch cap (unit: copper per
-    unit, None if unknown); the median is the target."""
-    if item in plan.DEC9:
-        return "Dec 9", None
+    unit, None if unknown); the median is the target. A Dec 9 Commodity is Dec 9 unless the plan
+    listed it as dipped (the sized plan buys dips, Dec 9 Commodities included); a watched one stays
+    Dec 9, since a Dec 9 buy by hand can fall under a watch cap."""
     dip = next((d for d in (plan_ or {}).get("dips") or [] if d["item"] == item), None)
     if dip:
         return "dip", dip["median"]
+    if item in plan.DEC9:
+        return "Dec 9", None
     w = next((w for w in (plan_ or {}).get("watch") or [] if w["item"] == item), None)
     if w and unit is not None and unit <= w["cap"]:
         return "dip", w["median"]
@@ -314,7 +316,7 @@ def positions(fills, log=(), plan_at=None, skip=(), trader=None):
     A Position takes its strategy and target from the logged row of its first buy; without one,
     from the plan as of that buy (plan_at(epoch, item) -> the newest plans/ plan at or before it
     that listed or watched the item, or None: plan_reader): a dip if the plan listed it as dipped, or watched it and the buy was at or under the
-    watch cap (its median is the target), Dec 9 for a Dec 9 Commodity.
+    watch cap (its median is the target), else Dec 9 for a Dec 9 Commodity.
 
     skip: buy fills that aren't trades ({item, at}: not_trades(), or Prices.lua's notTrades), left
     out with the posts and sales of their item that no other Position holds.
