@@ -21,6 +21,9 @@
 #   after 07:00 Pacific, plus whenever the collector saved a new copy of the hotfix
 #   thread. Digests go to digests/ in the archive; a short summary is pushed to the
 #   player's ntfy.sh topic.
+# - wow-forever-review: 06:45 Pacific daily, runs review.py: Claude reviews the last 24h of
+#   the trade automation (the inventory job's journal, plans, Positions) and pushes one line,
+#   flagged when something needs the player, linking to the report on the inventory site.
 # - wow-forever-remind: 08:00 Pacific daily, runs remind.py: pushes each dated reminder
 #   in reminders.txt (Dec 9 buys, deadlines, Wayfinder tickets opening) once, on its date.
 # - wow-forever-inventory: every minute, runs dashboard.py: asks wowpc for the save file's
@@ -59,6 +62,10 @@ let
     ${wowpcIp} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHX6Sop6RfKiKKxHiqk86+MVEEy6mQmCQpqtPh0u68cH
   '';
   inventorySite = "/var/lib/private/wow-forever/inventory/site";
+
+  review = pkgs.writeShellScript "wow-forever-review" ''
+    exec ${pkgs.python3}/bin/python3 ${./wow-forever-collector}/review.py "$@"
+  '';
 
   remind = pkgs.writeShellScript "wow-forever-remind" ''
     exec ${pkgs.python3}/bin/python3 ${./wow-forever-collector}/remind.py "$@"
@@ -183,6 +190,50 @@ in
       OnCalendar = "*:10";
       Persistent = true;
       RandomizedDelaySec = 60;
+    };
+  };
+
+  # The trade automation's daily review (trade-plan ticket 10): reads the inventory job's journal,
+  # the plans and the Positions, asks Claude (no tools) for a short note, saves it under reviews/
+  # and on the inventory site, and pushes one line to the digest's ntfy topic.
+  systemd.services.wow-forever-review = {
+    description = "WoW Forever: Claude's daily review of the trade automation";
+    restartIfChanged = false; # see mkService
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ];
+    unitConfig.OnFailure = onFailure;
+    environment = {
+      WOWF_DATA_DIR = "/var/lib/wow-forever";
+      WOWF_CLAUDE = "${pkgs.claude-code}/bin/claude";
+      WOWF_JOURNALCTL = "${config.systemd.package}/bin/journalctl";
+      HOME = "/var/cache/wow-forever-review"; # claude keeps its config under $HOME
+      DISABLE_AUTOUPDATER = "1";
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${review}";
+      DynamicUser = true;
+      User = "wow-forever"; # same dynamic user as the collector, so it can read the archive
+      SupplementaryGroups = [ "systemd-journal" ]; # reads wow-forever-inventory's journal
+      StateDirectory = "wow-forever";
+      StateDirectoryMode = "0750";
+      CacheDirectory = "wow-forever-review";
+      LoadCredential = "digest:${config.sops.secrets.wow-forever-digest-env.path}";
+      TimeoutStartSec = "20min";
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      PrivateDevices = true;
+      RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" ];
+    };
+  };
+
+  systemd.timers.wow-forever-review = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* 06:45:00 America/Los_Angeles";
+      Persistent = true;
     };
   };
 
