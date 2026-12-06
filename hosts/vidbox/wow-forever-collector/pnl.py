@@ -17,7 +17,8 @@ one returned with a sale is in that sale's mail money). Sales and posts of thing
 Position holds (mined ore, quest loot) aren't trades and are left out. Neither is a buy the trade log
 marks as used (a `Use` row: bought to use, such as quest turn-ins): use_rows() reads those,
 not_trades() finds the buy fills they mean, and positions() drops them. Pnl.lua can't read the log,
-so the trade-plan skill carries the same {item, at} list into Plan.lua's notTrades.
+so vidbox carries the same {item, at} list into Prices.lua's notTrades (dashboard.prices_lua).
+Only the trading character's fills (TRADER) are trades: other characters' buys are for use.
 
 addon/ForeverScribe/Pnl.lua groups the same way in game (/fs pnl); both are tested on
 addon/test/pnl-vectors.json. dashboard.py renders the Trades page from positions() and summary().
@@ -27,7 +28,7 @@ Usage: pnl.py --line <ForeverScribe.lua> [plans dir]
                               plan's odds when they were bought, given a copy of vidbox's plans/)
        pnl.py --not-trades <ForeverScribe.lua>
                               the buy fills the trade log's Use rows mark as not trades, as JSON
-                              [{"item", "at"}] for plan-rows.json's not_trades (Plan.lua)
+                              [{"item", "at"}] (vidbox sends the same list in Prices.lua's notTrades)
 """
 import datetime as dt
 import gzip
@@ -45,11 +46,15 @@ G = pricing.GOLD
 CUT_PCT = round(pricing.CUT[pricing.ALLIANCE] * 100)
 WIN_NET = plan.WIN_NET  # a win: net return of at least this (spec, Odds)
 HOLD = plan.HOLD * 3600  # seconds: a Position's sell-by is its first buy + this
+# The character the trade plan trades on (Bloodfox, labelled "Bloodfox Bank"): only its fills (each
+# record's char) are trades; other characters' buys are for use (trade-plan ticket 08). Pnl.lua too.
+TRADER = "Bloodfox"
 HERE = Path(__file__).resolve().parent
-# The trade log: in the repo, where the trade-plan skill edits and commits it. Its step 6 copies
+# The trade log: in the repo, where the trade-plan skill edits and commits it. The skill copies
 # it into vidbox's data dir as <data>/trades.md, where the inventory job reads it (ADR 0002).
 REPO_LOG = HERE.parent / ".scratch" / "wow-forever-ah-edge" / "trades.md"
 LOG_NAME = "trades.md"
+LISTED_LOOKBACK = 24 * 3600  # seconds: how far back a fill looks for the plan that listed its item
 
 
 def unit_value(list_price):
@@ -70,23 +75,31 @@ def load_log(data=None):
 
 
 def plan_reader(data):
-    """plan_at(epoch) over <data>/plans/<stamp>.json.gz (plan.write): the newest plan at or before
-    that time, or None. Reads each plan once, when first asked for."""
+    """plan_at(epoch, item=None) over <data>/plans/<stamp>.json.gz (plan.write): the newest plan at
+    or before that time, or None. Given an item, the newest such plan within LISTED_LOOKBACK that
+    listed it as dipped or watched it, else the newest: the plan the game showed when it was bought
+    can be older than the newest (trade-plan ticket 08). Reads each plan once, when first asked for."""
     stamps = sorted((int(dt.datetime.strptime(f.name[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
                          .timestamp()), f) for f in (Path(data) / "plans").glob("*.json.gz"))
     cache = {}
 
-    def at(t):
-        best = None
-        for s, f in stamps:
-            if s > t:
-                break
-            best = f
-        if best is None:
+    def load(f):
+        if f not in cache:
+            cache[f] = json.loads(gzip.decompress(f.read_bytes()))
+        return cache[f]
+
+    def at(t, item=None):
+        before = [(s, f) for s, f in stamps if s <= t]
+        if not before:
             return None
-        if best not in cache:
-            cache[best] = json.loads(gzip.decompress(best.read_bytes()))
-        return cache[best]
+        if item is not None:
+            for s, f in reversed(before):
+                if s < t - LISTED_LOOKBACK:
+                    break
+                p = load(f)
+                if any(r["item"] == item for r in (p.get("dips") or []) + (p.get("watch") or [])):
+                    return p
+        return load(before[-1][1])
     return at
 
 
@@ -214,6 +227,21 @@ def _with_log(fills, log):
     return sorted(fills + extra, key=lambda t: t["at"]), tags
 
 
+UNFILLED_AFTER = 24 * 3600  # seconds after a logged row's date (noon PT) with no fill: dropped
+
+
+def unfilled(fills, log, now, trader=None):
+    """The logged Buy rows dated on or after ForeverScribe's first fill that no buy fill matched
+    (_with_log) a day after their date: they weren't bought and are dropped (trade-plan ticket 08;
+    the Trades page lists them). trader: as positions()."""
+    fills = [t for t in fills if trader is None or t.get("char") == trader]
+    _, tags = _with_log(fills, list(log))
+    matched = {id(r) for r in tags.values()}
+    start = min((_pt_date(t["at"]) for t in fills), default=None)
+    return [r for r in log if id(r) not in matched and start and r["date"] >= start
+            and now - _noon(r["date"]) > UNFILLED_AFTER]
+
+
 # ---- Positions -------------------------------------------------------------------------------------
 
 def _open_of(open_, t):
@@ -267,7 +295,7 @@ def _sale_price(t, last_list):
     return last_list
 
 
-def positions(fills, log=(), plan_at=None, skip=()):
+def positions(fills, log=(), plan_at=None, skip=(), trader=None):
     """Group fills (ForeverScribeDB.trades records, any order) and the trade log's rows
     (log_rows) into Positions, oldest first: {item, name, opened, closed (None while open),
     bought, held, cost, proceeds, deposits, net, ret (net / cost), strategy (dip / Dec 9 /
@@ -281,10 +309,14 @@ def positions(fills, log=(), plan_at=None, skip=()):
     None): a dip if the plan listed it as dipped, or watched it and the buy was at or under the
     watch cap (its median is the target), Dec 9 for a Dec 9 Commodity.
 
-    skip: buy fills that aren't trades ({item, at}: not_trades(), or Plan.lua's notTrades), left
-    out with the posts and sales of their item that no other Position holds."""
+    skip: buy fills that aren't trades ({item, at}: not_trades(), or Prices.lua's notTrades), left
+    out with the posts and sales of their item that no other Position holds.
+
+    trader: when given (TRADER), only that character's fills count; other characters' and
+    untagged ones (from before ForeverScribe tagged them, all the main's) are left out."""
     skip = {(s["item"], s["at"]) for s in skip}
-    fills = [t for t in fills if not (t["kind"] == "buy" and (t.get("itemId"), t["at"]) in skip)]
+    fills = [t for t in fills if not (t["kind"] == "buy" and (t.get("itemId"), t["at"]) in skip)
+             and (trader is None or t.get("char") == trader)]
     fills, tags = _with_log(fills, list(log))
     out, open_ = [], []
     for t in fills:
@@ -293,7 +325,7 @@ def positions(fills, log=(), plan_at=None, skip=()):
         row = tags.get(id(t)) or {}
         if kind == "buy":
             if p is None:
-                plan_ = plan_at(t["at"]) if plan_at else None
+                plan_ = plan_at(t["at"], item=t.get("itemId")) if plan_at else None
                 strategy, target = row.get("strategy"), row.get("target")
                 if not row:
                     unit = t["copper"] / t["quantity"] if t.get("copper") and t.get("quantity") else None
@@ -439,7 +471,7 @@ def main(argv):
     if argv[0] == "--not-trades":
         print(json.dumps(skip))
         return 0
-    ps = positions(fills, load_log(), plan_reader(argv[2]) if len(argv) == 3 else None, skip)
+    ps = positions(fills, load_log(), plan_reader(argv[2]) if len(argv) == 3 else None, skip, trader=TRADER)
     print(line(summary(ps, int(time.time()), {})))
     return 0
 

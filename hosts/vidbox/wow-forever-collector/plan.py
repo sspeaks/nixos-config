@@ -18,8 +18,8 @@ snapshot (pricing.SOLD_WINDOW_DAYS; fewer days at the archive's start). Before 2
 today's band and Turnover; on the vidbox archive as of Nov 29 20:26 PT that moved the odds from
 260 dips, 59% won, 32% lost, median +10% to 196 dips, 54% won, 35% lost, median +7%.
 
-Sizing (budget per Position, caps) stays in the trade-plan skill: it needs gold on hand and the
-trade log, which vidbox doesn't have.
+Sizing (budget per Position, caps) is sizing.py's, against gold on hand and the open Positions;
+each dip row carries what it needs (spiking, deposit).
 
 dashboard.py builds the plan with the Market pages (one archive load, on each new Commodity
 snapshot) and writes it with write(): <data>/plans/<Alliance stamp>.json.gz per run, and
@@ -145,7 +145,10 @@ def _odds(history):
             "median": statistics.median(history)}
 
 
-def _dip_row(m, item, p, med, s, name):
+def _dip_row(m, item, p, med, s, name, vendor):
+    """A dip now, with what the sizing needs (sizing.py): spiking (the 72h median is a spike
+    wearing off, _spiking) and deposit (24h deposit per unit, copper; None when the vendor price
+    isn't known)."""
     cap = MAX_BUY * med
     levels = []  # [[unit price, units]] at or under the cap, cheapest first, one per price
     for price, q in m.levels(item) or []:
@@ -156,7 +159,8 @@ def _dip_row(m, item, p, med, s, name):
                 levels.append([price, q])
     return {"item": item, "name": name(item), "now": p, "median": round(med), "cap": int(cap),
             "units_under_cap": sum(q for _, q in levels), "levels_under_cap": levels,
-            "sold_lower": s.lower, "sold_central": s.central}
+            "sold_lower": s.lower, "sold_central": s.central, "spiking": _spiking(m.depth_line[item], m.newest),
+            "deposit": None if vendor.get(item) is None else pricing.deposit(vendor[item])}
 
 
 def _spiking(line, t):
@@ -214,13 +218,14 @@ def _dec9(markets):
     return rows
 
 
-def build(alliance, blackwater, name):
+def build(alliance, blackwater, name, vendor=None):
     """The plan (shape in plan.json; see dashboard.py) from the Alliance and Blackwater Commodity
-    Markets (pricing.Market); name(item) gives a Commodity's name."""
+    Markets (pricing.Market); name(item) gives a Commodity's name, vendor {item: vendor price}
+    (pricing.load_vendor_prices) the dips' deposits."""
     if alliance.newest is None:
         return None
     now, history = _dips(alliance)
-    dips = [_dip_row(alliance, *r, name) for r in sorted(now, key=lambda r: -r[3].central * r[1])]
+    dips = [_dip_row(alliance, *r, name, vendor or {}) for r in sorted(now, key=lambda r: -r[3].central * r[1])]
     return {"as_of": pricing.iso(alliance.newest), "odds": _odds(history), "dips": dips,
             "hold_hours": HOLD, "dec9_buy_dates": list(DEC9_BUY_DATES), "watch": _watch(alliance, name),
             "dec9": _dec9((("Alliance", alliance), ("Blackwater", blackwater)))}
@@ -363,7 +368,7 @@ def main(argv):
         import market
         data = Path(os.environ.get("WOWF_DATA_DIR") or Path.home() / "wow-forever-data")
         loaded = market.load(data, os.environ.get("WOWF_PLAN_CACHE") or data / "pricing-cache")
-        json.dump(build(loaded.alliance, loaded.blackwater, loaded.name), sys.stdout)
+        json.dump(build(loaded.alliance, loaded.blackwater, loaded.name, loaded.vendor), sys.stdout)
         return 0
     print(__doc__, file=sys.stderr)
     return 2

@@ -17,8 +17,9 @@ Spec: .scratch/inventory-dashboard/spec.md (Pieces 2 and 3). Runs every minute o
      section (market/index.html: every Commodity; market/<item id>/index.html: one Commodity
      page each; both from market.py), and the trade plan (plan.py: <data>/plans/), all from
      one archive load. A save alone doesn't rebuild them.
-  4. If the pull reached the PC, push Prices.lua (the same Suggestions, plus open Positions
-     out of the bags, for /fs pnl) into ForeverScribe's
+  4. Size the newest plan to the trading character's gold and Positions (sizing.py; kept in
+     <data>/inventory/trade-plan.json). If the pull reached the PC, push Prices.lua (the same
+     Suggestions, plus open Positions out of the bags for /fs pnl, and the sized plan) into ForeverScribe's
      add-on folder for the tooltip. The PC side is addon/wowpc-gate.sh.
 
 Usage: dashboard.py            check, then pull, price, write, push; exit 1 only if a call failed
@@ -52,6 +53,7 @@ import market  # noqa: E402
 import plan  # noqa: E402
 import pnl  # noqa: E402
 import pricing  # noqa: E402
+import sizing  # noqa: E402
 
 # The PC side is addon/wowpc-gate.sh, the forced command on vidbox's key: it only answers
 # `mtime` (the SavedVariables file's modification time), `pull` (cat that file) and
@@ -133,15 +135,18 @@ def inventory(sv_text, archive, hold=None, today=None, cache_dir=None, log=None,
     last save (logout or /reload); None in saves from before the add-on recorded it.
     log: the trade log's rows (default: pnl.load_log(archive), <archive>/trades.md); uses: its Use
     rows, buys that aren't trades (default: pnl.load_use_rows(archive)); now: epoch, for the week's
-    figures."""
+    figures. Also "gold": the trading character's gold on hand (pnl.TRADER; copper, None unknown),
+    and "not_trades": the buy fills the Use rows mark."""
     db = parse(sv_text).get("ForeverScribeDB") or {}
     chars = [(c.get("name") or key, c, _rows(c.get("slots")))
              for key, c in sorted((db.get("bags") or {}).items())]
     entries = [r for _, _, rows in chars for r in rows]
     fills = db.get("trades") or []
     uses = pnl.load_use_rows(archive) if uses is None else uses
-    ps = pnl.positions(fills, pnl.load_log(archive) if log is None else log, pnl.plan_reader(archive),
-                       pnl.not_trades(fills, uses))
+    log = pnl.load_log(archive) if log is None else log
+    now = int(time.time() if now is None else now)
+    skip = pnl.not_trades(fills, uses)
+    ps = pnl.positions(fills, log, pnl.plan_reader(archive), skip, trader=pnl.TRADER)
     in_bags = {r["item_id"] for r in entries}
     held = [{"item_id": p["item"], "count": p["held"], "vendor_price": 0, "bound": False, "quest": False,
              "name": p["name"], "color": None}
@@ -158,10 +163,32 @@ def inventory(sv_text, archive, hold=None, today=None, cache_dir=None, log=None,
     values = {r["item_id"]: pnl.unit_value(r["list_price"])
               for r in [*(r for c in out for r in c["rows"] if not (r["bound"] or r["quest"])), *position_rows]
               if r["list_price"] is not None}
-    summary = pnl.summary(ps, int(time.time() if now is None else now), values) if ps else None
+    summary = pnl.summary(ps, now, values) if ps else None
     return {"prices_as_of": priced["prices_as_of"], "saved_at": _utc(db.get("savedAt")), "characters": out,
-            "trades": {"positions": ps, "summary": summary, "prices_as_of": priced["prices_as_of"]},
-            "position_rows": position_rows}
+            "trades": {"positions": ps, "summary": summary, "prices_as_of": priced["prices_as_of"],
+                       "unfilled": pnl.unfilled(fills, log, now, trader=pnl.TRADER)},
+            "position_rows": position_rows, "not_trades": skip, "gold": trader_gold(db)}
+
+
+def trader_gold(db):
+    """The trading character's gold on hand from a save: its bags' copper (kept current by
+    ForeverScribe), else the logged-in character's if that's the trader; None when unknown."""
+    bags = (db.get("bags") or {}).get(pnl.TRADER) or {}
+    if bags.get("copper") is not None:
+        return bags["copper"]
+    c = db.get("character") or {}
+    return c.get("copper") if c.get("name") == pnl.TRADER else None
+
+
+def trade_plan(inv, data, now):
+    """The newest plan (plans/latest.json) sized to the trading character's gold and open
+    Positions (sizing.size): what Prices.lua carries to the game as its buys, held and snipe slots."""
+    p = latest_plan(data)
+    earlier = pnl.plan_reader(data)(pricing.from_iso(p["as_of"]).timestamp() - sizing.FRESH) if p else None
+    going = {r["item_id"]: r["list_price"] for r in [*(r for c in inv["characters"] for r in c["rows"]),
+                                                     *(inv.get("position_rows") or [])]
+             if r.get("list_price") is not None and not (r["bound"] or r["quest"])}
+    return sizing.size(p, inv["trades"]["positions"], inv.get("gold"), now, earlier, going)
 
 
 # ---- The site -------------------------------------------------------------------------------
@@ -471,9 +498,18 @@ def render_trades(t):
 <p class="note">Win rate: net of +5% or more; losing: net under 0; both over closed Positions. The plan's odds:
 the dip rule's record on the archive as the plan reported it when each was bought, averaged. {check}</p></section>
 <section><h2>Realised net over time</h2>{chart}</section>
-<section><h2>Every Position</h2>{table}</section>
+<section><h2>Every Position</h2>{table}</section>{_unfilled(t.get("unfilled"))}
 <p class="foot">{TRADES_FOOT}</p>"""
     return _page("Trades", body, 1)
+
+
+def _unfilled(rows):
+    """The trade log's buy rows dropped for no fill after 24h (pnl.unfilled), or nothing."""
+    if not rows:
+        return ""
+    items = "".join(f"<li>{html.escape(r['commodity'])}: {r['qty']} logged {r['date']:%b %d}</li>" for r in rows)
+    return ('<section><h2>Logged, never bought</h2><p class="note">Buy rows in the trade log with no fill after '
+            f"24h: they weren't bought, so they are no Position.</p><ul>{items}</ul></section>")
 
 
 # ---- The Market section (market.py's data) ----------------------------------------------------
@@ -821,7 +857,7 @@ def write_market(site, data, cache_dir=None):
     the trade plan (plan.write: <data>/plans/), from one load of the archive. Returns the number
     of Commodities."""
     loaded = market.load(data, cache_dir)
-    p = plan.build(loaded.alliance, loaded.blackwater, loaded.name)
+    p = plan.build(loaded.alliance, loaded.blackwater, loaded.name, loaded.vendor)
     if p:
         plan.write(data, p)
     idx = market.index(data, loaded=loaded)
@@ -908,11 +944,16 @@ def latest_plan(data):
         return None
 
 
-def prices_lua(inv, generated_at, plan_=None):
+def prices_lua(inv, generated_at, plan_=None, sized=None):
     """Prices.lua text: ForeverScribePrices = {generatedAt, pricesAsOf (unix secs or nil),
     items = {[itemId] = {suggestion, reason, listPrice (copper or nil), bw ("BW +N%" or nil)}},
-    watchAsOf (unix secs or nil), watch = {[itemId] = {name, cap, median, units}}}: watch is the
-    plan's standing dip caps (plan_, a plan.json; trade-plan ticket 07), for the in-game snipe list.
+    watchAsOf (unix secs or nil), watch = {[itemId] = {name, cap, median, units}},
+    planAsOf (unix secs or nil), snipeSlots, planHalt (text or nil), buys = {[itemId] = {name, cap,
+    units, why}}, held = {[itemId] = {name, list, floor, sellBy}}, notTrades = {{item, at}, ...}}:
+    watch is the plan's standing dip caps (plan_, a plan.json; trade-plan ticket 07), for the
+    in-game snipe list; planAsOf to held are the plan sized to the player's gold (sized:
+    sizing.size, trade-plan ticket 08); notTrades are the buy fills the trade log's Use rows mark
+    (inv["not_trades"]), which /fs pnl leaves out.
     One entry per item ID across all characters and open Positions out of the bags (so /fs pnl
     can value them); a tradable copy wins over a soulbound or quest one, since that's the copy
     with a price."""
@@ -937,6 +978,22 @@ def prices_lua(inv, generated_at, plan_=None):
     for w in watch:
         lines.append(f"    [{int(w['item'])}] = {{ name = {_lua_str(w['name'])}, cap = {int(w['cap'])}, "
                      f"median = {int(w['median'])}, units = {int(w['units'])} }},")
+    sized = sized or {}
+    lines += ["  },",
+              f"  planAsOf = {_epoch(sized['as_of']) if sized.get('as_of') else 'nil'},",
+              f"  snipeSlots = {int(sized.get('snipe_slots') or 0)},",
+              f"  planHalt = {_lua_val(sized.get('halt'))},",
+              "  buys = {"]
+    for b in sized.get("buys") or []:
+        lines.append(f"    [{int(b['item'])}] = {{ name = {_lua_str(b['name'])}, cap = {int(b['cap'])}, "
+                     f"units = {int(b['units'])}, why = {_lua_str(b['why'])} }},")
+    lines += ["  },", "  held = {"]
+    for h in sized.get("held") or []:
+        lines.append(f"    [{int(h['item'])}] = {{ name = {_lua_str(h['name'])}, list = {int(h['list'])}, "
+                     f"floor = {int(h['floor'])}, sellBy = {int(h['sell_by'])} }},")
+    lines += ["  },", "  notTrades = {"]
+    for n in inv.get("not_trades") or []:
+        lines.append(f"    {{ item = {int(n['item'])}, at = {int(n['at'])} }},")
     lines += ["  },", "}", ""]
     return "\n".join(lines)
 
@@ -984,7 +1041,7 @@ def trade_log_mtime(data):
 
 # What the site is built by: a deploy that changes any of these rebuilds the site and the Market
 # on the next run instead of waiting for the next snapshot.
-CODE_FILES = ("dashboard.py", "dashboard.css", "dashboard.js", "market.py", "pricing.py", "events.py", "plan.py", "pnl.py")
+CODE_FILES = ("dashboard.py", "dashboard.css", "dashboard.js", "market.py", "pricing.py", "events.py", "plan.py", "pnl.py", "sizing.py")
 
 
 def code_version():
@@ -1072,11 +1129,17 @@ def run(data, ssh, hold=None, today=None, now=None):
         state["market_built"] = market_snapshots
         state["code"] = code
         print(f"market: {n} Commodities in {time.monotonic() - started:.1f}s")
+    sized = None
+    if inv:  # every full run: the newest plan, sized to the newest save (kept for the trade-plan skill)
+        sized = trade_plan(inv, data, now)
+        _write(inv_dir / "trade-plan.json", json.dumps(sized))
+        print(f"plan: {len(sized['buys'])} buys, {sized['snipe_slots']} snipe slots"
+              + (f" ({sized['halt']})" if sized["halt"] else ""))
     if pulled == "pulled":
         state["sv_mtime"] = mtime
-        if inv:  # PC on: refresh the tooltip's prices too
+        if inv:  # PC on: refresh the tooltip's prices and the plan too
             try:
-                print(f"push Prices.lua: {push(prices_lua(inv, time.time(), latest_plan(data)), ssh)}")
+                print(f"push Prices.lua: {push(prices_lua(inv, time.time(), latest_plan(data), sized), ssh)}")
                 state["pushed"] = snapshot
             except PushError as e:
                 failed = e
