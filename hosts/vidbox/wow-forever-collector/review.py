@@ -13,7 +13,8 @@ The inputs are gathered here, never by Claude:
   - the plans of the window (plans/<stamp>.json.gz): how many, gaps, dips per plan;
   - the trading character's fills and Positions (the last pulled save, pnl.positions): opened,
     closed and their Results, open past their deadline, buy fills that matched no plan;
-  - the v2 dip record against the Odds and the distance to the -40g stop;
+  - the dip records against the Odds (v1 and v2 apart, v2 fresh and not apart) and the distance
+    to the -40g stop;
   - gold at risk against the 50% cap (inventory/trade-plan.json, the last sizing).
 
 Usage:
@@ -38,6 +39,7 @@ import sys
 import time
 from pathlib import Path
 
+import dashboard
 import digest
 import plan
 import pnl
@@ -57,7 +59,10 @@ SITE_URL = os.environ.get("WOWF_SITE_URL", "https://vidbox.tail813a62.ts.net:844
 JOURNALCTL = os.environ.get("WOWF_JOURNALCTL", "journalctl")
 UNIT = "wow-forever-inventory.service"
 WINDOW = 24 * 3600
-PLAN_GAP = 2 * 3600  # plans further apart than this: a stale stretch (sizing.MAX_AGE)
+PLAN_GAP = sizing.MAX_AGE  # plans further apart than this: a stale stretch (sizing halts buys)
+# A run's lines (dashboard.SAID_*) that say the PC was off, or (as prefixes) that it answered.
+PC_OFF = (dashboard.SAID_PULL + "offline", dashboard.SAID_PC_OFF)
+PC_ON = (dashboard.SAID_PULL + "pulled", dashboard.SAID_PULL_FAILED, dashboard.SAID_PUSH, dashboard.SAID_PUSH_FAILED)
 
 
 # ---- the inventory job's runs, from the journal ------------------------------------------------
@@ -82,20 +87,19 @@ def runs(entries):
     for r in sorted(by.values(), key=lambda r: r["at"]):
         lines = r["lines"]
         pc = None
-        if any(l == "pull: offline" or l == "no change (PC off)" for l in lines):
+        if any(l in PC_OFF for l in lines):
             pc = "off"
-        elif any(l == "no change" or l.startswith("pull: pulled") or l.startswith("pull FAILED")
-                 or l.startswith("push Prices.lua") for l in lines):
+        elif any(l == dashboard.SAID_NO_CHANGE or l.startswith(PC_ON) for l in lines):
             pc = "on"
         errors = [l for l in lines if "FAILED" in l or l.startswith("still failing")]
         failed = bool(errors) or any("Failed with result" in l or "status=1/FAILURE" in l for l in r["systemd"])
         if failed and not errors:
             errors = [l for l in r["systemd"] if "Failed with result" in l] or ["failed"]
         out.append({"at": int(r["at"]), "lines": lines, "pc": pc,
-                    "pushed": "push Prices.lua: pushed" in lines,
-                    "push_failed": next((l for l in lines if l.startswith("push Prices.lua FAILED")), None),
+                    "pushed": dashboard.SAID_PUSH + "pushed" in lines,
+                    "push_failed": next((l for l in lines if l.startswith(dashboard.SAID_PUSH_FAILED)), None),
                     "failed": failed, "errors": errors,
-                    "plan": next((l for l in lines if l.startswith("plan: ")), None)})
+                    "plan": next((l for l in lines if l.startswith(dashboard.SAID_PLAN)), None)})
     return out
 
 
@@ -114,7 +118,7 @@ def automation(rs, now):
             a["refused"].append((r["at"], r["push_failed"]))
         if r["plan"]:
             a["plans"].append((r["at"], r["plan"]))
-            if "(no " in r["plan"]:
+            if dashboard.SAID_HALT in r["plan"]:
                 a["halts"].append((r["at"], r["plan"]))
         if r["pc"] == "off" and off_since is None:
             off_since = r["at"]
@@ -130,40 +134,60 @@ def automation(rs, now):
 
 # ---- fills and Positions -----------------------------------------------------------------------
 
-def _listed(p, item):
-    p = p or {}
-    return any(r["item"] == item for r in (p.get("dips") or []) + (p.get("watch") or []))
-
-
 def trading(fills, now, plan_at=None, log=(), skip=()):
     """The trading character's (pnl.TRADER) Positions as the review needs them: {positions (all),
     opened and closed (in the last WINDOW), past_deadline (open after their sell-by), unmatched
     (its buy fills in the window that no plan listed or watched, Dec 9 Commodities and Use rows
-    aside), v2 {closed, won (net >= WIN_NET), lost (net < 0), median (return), net, to_stop
-    (gold left before the -40g stop; 0 or less: hit)}}. plan_at, log, skip: as pnl.positions."""
+    aside), and the records (_record) of closed dip Positions the review points compare with the
+    Odds: v1 (opened before sizing.V2_START), v2 (plus to_stop: gold left before the -40g stop; 0
+    or less: hit), v2_fresh and v2_not_fresh (_fresh; unknown ones in neither)}. plan_at, log,
+    skip: as pnl.positions."""
     since = now - WINDOW
     ps = pnl.positions(fills, log, plan_at, skip, trader=pnl.TRADER)
     skipped = {(s["item"], s["at"]) for s in skip}
-    unmatched = [t for t in sorted(fills, key=lambda t: t["at"])
-                 if t["kind"] == "buy" and t.get("char") == pnl.TRADER and t["at"] >= since
+    unmatched = [t for t in sorted(pnl.of_trader(fills, pnl.TRADER), key=lambda t: t["at"])
+                 if t["kind"] == "buy" and t["at"] >= since
                  and (t.get("itemId"), t["at"]) not in skipped and t.get("itemId") not in plan.DEC9
-                 and not (plan_at and _listed(plan_at(t["at"], item=t.get("itemId")), t.get("itemId")))]
+                 and not (plan_at and plan.lists(plan_at(t["at"], item=t.get("itemId")), t.get("itemId")))]
     v2 = sizing.v2_closed(ps)
-    rets = sorted(p["ret"] for p in v2 if p["ret"] is not None)
-    median = None
-    if rets:
-        n = len(rets)
-        median = rets[n // 2] if n % 2 else (rets[n // 2 - 1] + rets[n // 2]) / 2
-    net = sum(p["net"] for p in v2)
+    v1 = [p for p in ps if p["strategy"] == "dip" and p["closed"] is not None and p["net"] is not None
+          and p["opened"] < sizing.V2_START]
+    fresh = {id(p): _fresh(p, plan_at) for p in v2}
     return {"positions": ps,
             "opened": [p for p in ps if p["opened"] >= since],
             "closed": [p for p in ps if p["closed"] is not None and p["closed"] >= since],
             "past_deadline": [p for p in ps if p["closed"] is None and now >= p["sell_by"]],
             "unmatched": unmatched,
-            "v2": {"closed": len(v2),
-                   "won": sum(p["ret"] is not None and p["ret"] >= pnl.WIN_NET - 1e-9 for p in v2),
-                   "lost": sum(p["net"] < 0 for p in v2), "median": median, "net": net,
-                   "to_stop": net - sizing.STOP}}
+            "v1": _record(v1),
+            "v2": {**_record(v2), "to_stop": sizing.v2_net(ps) - sizing.STOP},
+            "v2_fresh": _record([p for p in v2 if fresh[id(p)] is True]),
+            "v2_not_fresh": _record([p for p in v2 if fresh[id(p)] is False])}
+
+
+def _fresh(p, plan_at):
+    """Whether a dip Position was fresh when bought (spec, Sizing v2): its item wasn't among the
+    dips of the plan FRESH before the buy. "fresh" in a logged Why says so too. None: unknown (no
+    plans, or none that early)."""
+    if "fresh" in (p.get("why") or ""):
+        return True
+    earlier = plan_at(p["opened"] - sizing.FRESH) if plan_at else None
+    if earlier is None:
+        return None
+    return all(d["item"] != p["item"] for d in earlier.get("dips") or [])
+
+
+def _record(closed):
+    """{closed, won (net >= WIN_NET), lost (net < 0), median (return, None if none), net} of closed
+    Positions with a known net."""
+    rets = sorted(p["ret"] for p in closed if p["ret"] is not None)
+    median = None
+    if rets:
+        n = len(rets)
+        median = rets[n // 2] if n % 2 else (rets[n // 2 - 1] + rets[n // 2]) / 2
+    return {"closed": len(closed),
+            "won": sum(p["ret"] is not None and p["ret"] >= pnl.WIN_NET - 1e-9 for p in closed),
+            "lost": sum(p["net"] < 0 for p in closed), "median": median,
+            "net": sum(p["net"] for p in closed)}
 
 
 # ---- the inputs text -----------------------------------------------------------------------------
@@ -244,10 +268,11 @@ def _plans_lines(plans_, now):
     ]
 
 
-def _sized_lines(sized):
+def _sized_lines(sized, now):
     if not sized:
         return ["No sized plan saved (inventory/trade-plan.json missing)."]
-    at = pricing.from_iso(sized["as_of"]).timestamp() if sized.get("as_of") else None
+    sized = sizing.in_force(sized, now)
+    at =pricing.from_iso(sized["as_of"]).timestamp() if sized.get("as_of") else None
     return [
         f"Sized against the plan as of {_pt(at) if at else '?'}: {len(sized['buys'])} buys, "
         f"{sized['snipe_slots']} snipe slots" + (f"; halted: {sized['halt']}" if sized.get("halt") else "") + ".",
@@ -279,14 +304,25 @@ def _position_lines(t, now):
     ]
 
 
-def _v2_lines(v2, odds):
+def _rec(r):
+    return (f"{r['closed']} closed: {r['won']} won (net >= +{pnl.WIN_NET:.0%}), {r['lost']} lost money, "
+            f"median {_pct(r['median'])}, net {_signed(r['net'])}" if r["closed"] else "none closed yet")
+
+
+def _record_lines(t, odds):
+    v2 = t["v2"]
     stop = (f"{pricing.money(v2['to_stop'])} left before the {pricing.MINUS}40g stop" if v2["to_stop"] > 0
             else "the stop is HIT: the sizing buys no dips until the rule is reviewed")
-    rec = (f"{v2['closed']} closed: {v2['won']} won (net >= +{pnl.WIN_NET:.0%}), {v2['lost']} lost money, "
-           f"median {_pct(v2['median'])}, net {_signed(v2['net'])}" if v2["closed"] else "none closed yet")
-    return [f"v2 dip Positions (since {_pt(sizing.V2_START)}): {rec}; {stop}.",
-            f"The Odds (newest plan): {plan.odds_line(odds) if odds else 'none'}",
-            "Review points: 20 and 40 closed dip Positions (v1 and v2 together)."]
+    total = t["v1"]["closed"] + v2["closed"]
+    return [f"v1 dip Positions (before {_pt(sizing.V2_START)}): {_rec(t['v1'])}.",
+            f"v2 dip Positions (since then): {_rec(v2)}; {stop}.",
+            f"- v2 fresh (not among the plan's dips {_dur(sizing.FRESH)} before the buy): {_rec(t['v2_fresh'])}.",
+            f"- v2 not fresh: {_rec(t['v2_not_fresh'])}.",
+            f"The Odds (newest plan; they measure dips {_dur(sizing.FRESH)} to 8h old): "
+            f"{plan.odds_line(odds) if odds else 'none'}",
+            f"Review points: at 20 and 40 closed dip Positions in all ({total} so far, v1 and v2 counted "
+            "together), compare each record above with the Odds: v1 and v2 apart, and v2 fresh and not "
+            "fresh apart."]
 
 
 def render(now, a, t, plans_, sized, extra=()):
@@ -298,9 +334,9 @@ def render(now, a, t, plans_, sized, extra=()):
         "## The inventory job (wow-forever-inventory: every minute; pulls the save, sizes the plan, "
         "pushes Prices.lua)\n", *_automation_lines(a, now),
         "\n## Trade plans written (plans/)\n", *_plans_lines(plans_, now),
-        "\n## The sizing now (inventory/trade-plan.json, the last full run)\n", *_sized_lines(sized),
+        "\n## The sizing now (inventory/trade-plan.json, the last full run)\n", *_sized_lines(sized, now),
         f"\n## Positions ({pnl.TRADER}'s fills, from the last pulled save)\n", *_position_lines(t, now),
-        "\n## The v2 dip record against the Odds and the stop\n", *_v2_lines(t["v2"], odds),
+        "\n## The dip records against the Odds, and the stop\n", *_record_lines(t, odds),
         *extra,
     ]) + "\n"
 
@@ -374,13 +410,12 @@ def push_parts(r, stamp):
 
 def page(r, stamp, now):
     """The report as a page on the inventory site (inventory/site/reviews/<stamp>.html)."""
-    import dashboard  # the site's page frame and stylesheet
     title = f"Trade review {_pt(now)} PT"
     body = (f'<nav><a href="../">← Inventory</a> · <a href="../trades/">Trades →</a></nav>\n'
             f"<h1>{html.escape(title)}</h1>\n"
             f'<p><strong>{"Needs you" if r["needs"] else "All fine"}:</strong> {html.escape(r["line"])}</p>\n'
             f'<pre style="white-space: pre-wrap">{html.escape(r["body"])}</pre>')
-    return dashboard._page(title, body, 1)
+    return dashboard.page(title, body, 1)
 
 
 def run(now=None):

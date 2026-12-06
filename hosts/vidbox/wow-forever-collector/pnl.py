@@ -77,8 +77,9 @@ def load_log(data=None):
 def plan_reader(data):
     """plan_at(epoch, item=None) over <data>/plans/<stamp>.json.gz (plan.write): the newest plan at
     or before that time, or None. Given an item, the newest such plan within LISTED_LOOKBACK that
-    listed it as dipped or watched it, else the newest: the plan the game showed when it was bought
-    can be older than the newest (trade-plan ticket 08). Reads each plan once, when first asked for."""
+    listed it as dipped or watched it (plan.lists), or None: the plan the game showed when it was
+    bought can be older than the newest (trade-plan ticket 08), and a fill no plan listed or watched
+    has no dip strategy or target. Reads each plan once, when first asked for."""
     stamps = sorted((int(dt.datetime.strptime(f.name[:16], "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
                          .timestamp()), f) for f in (Path(data) / "plans").glob("*.json.gz"))
     cache = {}
@@ -92,14 +93,14 @@ def plan_reader(data):
         before = [(s, f) for s, f in stamps if s <= t]
         if not before:
             return None
-        if item is not None:
-            for s, f in reversed(before):
-                if s < t - LISTED_LOOKBACK:
-                    break
-                p = load(f)
-                if any(r["item"] == item for r in (p.get("dips") or []) + (p.get("watch") or [])):
-                    return p
-        return load(before[-1][1])
+        if item is None:
+            return load(before[-1][1])
+        for s, f in reversed(before):
+            if s < t - LISTED_LOOKBACK:
+                break
+            if plan.lists(load(f), item):
+                return load(f)
+        return None
     return at
 
 
@@ -227,6 +228,12 @@ def _with_log(fills, log):
     return sorted(fills + extra, key=lambda t: t["at"]), tags
 
 
+def of_trader(fills, trader):
+    """The fills of the trading character (trader, e.g. TRADER; None: every fill): only its fills
+    are trades. Untagged fills (from before ForeverScribe tagged them, all the main's) aren't."""
+    return [t for t in fills if trader is None or t.get("char") == trader]
+
+
 UNFILLED_AFTER = 24 * 3600  # seconds after a logged row's date (noon PT) with no fill: dropped
 
 
@@ -234,7 +241,7 @@ def unfilled(fills, log, now, trader=None):
     """The logged Buy rows dated on or after ForeverScribe's first fill that no buy fill matched
     (_with_log) a day after their date: they weren't bought and are dropped (trade-plan ticket 08;
     the Trades page lists them). trader: as positions()."""
-    fills = [t for t in fills if trader is None or t.get("char") == trader]
+    fills = of_trader(fills, trader)
     _, tags = _with_log(fills, list(log))
     matched = {id(r) for r in tags.values()}
     start = min((_pt_date(t["at"]) for t in fills), default=None)
@@ -305,8 +312,8 @@ def positions(fills, log=(), plan_at=None, skip=(), trader=None):
     net and ret are None when a buy's price is known nowhere.
 
     A Position takes its strategy and target from the logged row of its first buy; without one,
-    from the plan as of that buy (plan_at(epoch) -> the newest plans/ plan at or before it, or
-    None): a dip if the plan listed it as dipped, or watched it and the buy was at or under the
+    from the plan as of that buy (plan_at(epoch, item) -> the newest plans/ plan at or before it
+    that listed or watched the item, or None: plan_reader): a dip if the plan listed it as dipped, or watched it and the buy was at or under the
     watch cap (its median is the target), Dec 9 for a Dec 9 Commodity.
 
     skip: buy fills that aren't trades ({item, at}: not_trades(), or Prices.lua's notTrades), left
@@ -315,8 +322,7 @@ def positions(fills, log=(), plan_at=None, skip=(), trader=None):
     trader: when given (TRADER), only that character's fills count; other characters' and
     untagged ones (from before ForeverScribe tagged them, all the main's) are left out."""
     skip = {(s["item"], s["at"]) for s in skip}
-    fills = [t for t in fills if not (t["kind"] == "buy" and (t.get("itemId"), t["at"]) in skip)
-             and (trader is None or t.get("char") == trader)]
+    fills = [t for t in of_trader(fills, trader) if not (t["kind"] == "buy" and (t.get("itemId"), t["at"]) in skip)]
     fills, tags = _with_log(fills, list(log))
     out, open_ = [], []
     for t in fills:

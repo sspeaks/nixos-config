@@ -18,7 +18,8 @@ What the player needs from you, in this order:
    - a broken job: failed runs, refused pushes, no plans for hours, a push that never landed
      after the PC came up, sizing halted for a stale snapshot for long stretches;
    - a rule that looks off: buys sized while the inputs show the cap or the stop should have
-     prevented them, gold at risk over the cap, a v2 record far below the Odds, the stop close;
+     prevented them, gold at risk over the cap, a v2 record (or its fresh or not-fresh part) far below
+     the Odds, the stop close, a review point (20 or 40 closed dip Positions) reached;
    - a Position to sell out by hand: any open Position past its deadline;
    - a buy that matched no plan (a trade made outside the rules, or a Use row not yet logged).
    Say what to do about each in one line.

@@ -247,6 +247,12 @@ def as_of(p):
     return pricing.from_iso(p["as_of"]).astimezone(pricing.PACIFIC)
 
 
+def lists(p, item):
+    """Whether plan p (or None) listed item as dipped or watched it: a fill of item can be its buy."""
+    p = p or {}
+    return any(r["item"] == item for r in (p.get("dips") or []) + (p.get("watch") or []))
+
+
 def sell_by(p):
     """The day a dip bought on this plan is sold out, as "Wed Dec 02"."""
     return (as_of(p) + p["hold_hours"] * H).strftime("%a %b %d")

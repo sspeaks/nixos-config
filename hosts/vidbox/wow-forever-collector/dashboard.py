@@ -63,6 +63,23 @@ import sizing  # noqa: E402
 UNREACHABLE = re.compile(r"timed out|No route to host|Connection refused|Network is unreachable"
                          r"|Could not resolve|Connection closed|Connection reset|kex_exchange_identification")
 
+# What a run prints, as the daily review (review.py) reads it back from the journal: change these
+# and the review's parsing changes with them.
+SAID_NO_CHANGE = "no change"
+SAID_PC_OFF = "no change (PC off)"   # a quiet run whose mtime call found the PC off
+SAID_PULL = "pull: "                 # + pull()'s "pulled" / "offline"
+SAID_PULL_FAILED = "pull FAILED"
+SAID_PLAN = "plan: "                 # + plan_line()
+SAID_PUSH = "push Prices.lua: "      # + push()'s "pushed" / "offline"
+SAID_PUSH_FAILED = "push Prices.lua FAILED"
+SAID_HALT = " (no "                  # in a plan line: a halt (sizing's halts all start "no ")
+
+
+def plan_line(sized):
+    """What a full run prints of its sizing (after SAID_PLAN): buys, snipe slots, and the halt."""
+    return (f"{len(sized['buys'])} buys, {sized['snipe_slots']} snipe slots"
+            + (f" ({sized['halt']})" if sized["halt"] else ""))
+
 
 class PullError(Exception):
     """The PC answered but the pull failed (rejected key, changed host key, file missing)."""
@@ -264,7 +281,7 @@ THEME_EARLY = ('<script>try{var t=localStorage.getItem("theme");'
                'if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>')
 
 
-def _page(title, body, depth):
+def page(title, body, depth):
     up = "../" * depth
     return f"""<!doctype html>
 <html lang="en">
@@ -297,7 +314,7 @@ def render_index(inv):
     if not inv or not inv["characters"]:
         body = (f'{INDEX_NAV}<h1>Inventory</h1><p class="empty">No inventory yet. It appears after the next '
                 '<code>/reload</code> or logout in game, once the PC is on.</p>')
-        return _page("Inventory", body, 0)
+        return page("Inventory", body, 0)
     rows = "".join(
         f'<tr><th scope="row"><a href="{e(c["name"])}/">{e(c["name"])}</a></th>'
         f'<td>{_time(c["saved_at"] or c["inventory_as_of"])}</td><td class="num">{pricing.money(c["total_net"])}</td></tr>'
@@ -310,7 +327,7 @@ def render_index(inv):
 <th scope="col" class="num">Net value of bags</th></tr></thead>
 <tbody>{rows}</tbody></table></div>
 <p class="foot">{FOOT}</p>"""
-    return _page("Inventory", body, 0)
+    return page("Inventory", body, 0)
 
 
 def _row(key, r):
@@ -358,7 +375,7 @@ def render_character(c, prices_as_of):
 Net value: after the 5% cut and a 24h deposit (rate unverified). Click an item for its price history.
 {FOOT}</p>
 {_json_script("details", {f"r{n}": _detail(r) for n, r in enumerate(rows)})}"""
-    return _page(f"{c['name']} · Inventory", body, 1)
+    return page(f"{c['name']} · Inventory", body, 1)
 
 
 # ---- The Trades page (pnl.py's Positions) -----------------------------------------------------
@@ -467,7 +484,7 @@ def render_trades(t):
     if not s:
         body = (f'{nav}<p class="empty">No trades yet. ForeverScribe records each buy, post and sale; they '
                 'appear here after the next <code>/reload</code> or logout.</p>')
-        return _page("Trades", body, 1)
+        return page("Trades", body, 1)
     o = s["open"]
     unpriced = f', {o["unpriced"]} without a price today' if o["unpriced"] else ""
     tiles = [_tile("Realised net this week", _signed(s["week"]),
@@ -500,7 +517,7 @@ the dip rule's record on the archive as the plan reported it when each was bough
 <section><h2>Realised net over time</h2>{chart}</section>
 <section><h2>Every Position</h2>{table}</section>{_unfilled(t.get("unfilled"))}
 <p class="foot">{TRADES_FOOT}</p>"""
-    return _page("Trades", body, 1)
+    return page("Trades", body, 1)
 
 
 def _unfilled(rows):
@@ -596,7 +613,7 @@ def render_market(idx, p=None):
 over the last 7 days × list price. Sold per day: units leaving the cheap end of the book between hourly snapshots.
 {EXPIRY_NOTE} It {SWEEPS_NOTE}. 24h, 7d: change in list price; the 7 days
 column sorts by 7d change. Statistics only, not a Recommendation.</p>"""
-    return _page("Market", body, 1)
+    return page("Market", body, 1)
 
 
 # ---- A Commodity's page (market.commodity's data) ------------------------------------------
@@ -849,7 +866,7 @@ def render_commodity(d, p=None):
             + '\n<p class="foot">All figures are Alliance unless marked. Statistics only, not a Recommendation.</p>\n'
             + _json_script("commodity", _chart_data(d))
             + '\n<script src="../markers.js"></script>')  # the shared event markers (write_markers)
-    return _page(f"{d['name']} · Market", body, 2)
+    return page(f"{d['name']} · Market", body, 2)
 
 
 def write_market(site, data, cache_dir=None):
@@ -1100,17 +1117,17 @@ def run(data, ssh, hold=None, today=None, now=None):
     if (ssh and not failed and not new_save and snapshot == state.get("built") and log_mtime == state.get("log_mtime")
             and not (online and snapshot != state.get("pushed")) and (inv_dir / "site" / "index.html").exists()
             and market_page.exists() and code == state.get("code")):
-        print("no change (PC off)" if mtime == "offline" else "no change")  # review.py reads PC-off stretches
+        print(SAID_PC_OFF if mtime == "offline" else SAID_NO_CHANGE)
         return 0
     if online:
         try:
             pulled = pull(lua, ssh)
-            print(f"pull: {pulled}")
+            print(SAID_PULL + pulled)
         except PullError as e:
             failed = e
-            print(f"pull FAILED, keeping the last copy: {e}", file=sys.stderr)
+            print(f"{SAID_PULL_FAILED}, keeping the last copy: {e}", file=sys.stderr)
     elif ssh and not failed:
-        print("pull: offline")
+        print(SAID_PULL + "offline")
     inv = None
     if lua.exists():
         inv = inventory(lua.read_text(encoding="utf-8", errors="replace"), data, hold=hold, today=today,
@@ -1133,17 +1150,16 @@ def run(data, ssh, hold=None, today=None, now=None):
     if inv:  # every full run: the newest plan, sized to the newest save (kept for the trade-plan skill)
         sized = trade_plan(inv, data, now)
         _write(inv_dir / "trade-plan.json", json.dumps(sized))
-        print(f"plan: {len(sized['buys'])} buys, {sized['snipe_slots']} snipe slots"
-              + (f" ({sized['halt']})" if sized["halt"] else ""))
+        print(SAID_PLAN + plan_line(sized))
     if pulled == "pulled":
         state["sv_mtime"] = mtime
         if inv:  # PC on: refresh the tooltip's prices and the plan too
             try:
-                print(f"push Prices.lua: {push(prices_lua(inv, time.time(), latest_plan(data), sized), ssh)}")
+                print(SAID_PUSH + push(prices_lua(inv, time.time(), latest_plan(data), sized), ssh))
                 state["pushed"] = snapshot
             except PushError as e:
                 failed = e
-                print(f"push Prices.lua FAILED: {e}", file=sys.stderr)
+                print(f"{SAID_PUSH_FAILED}: {e}", file=sys.stderr)
     for c in (inv or {}).get("characters", []):
         print(f"{c['name']}: {len(c['rows'])} items, net {pricing.money(c['total_net'])}, "
               f"bags as of {_ts(c['inventory_as_of'])}")
