@@ -306,7 +306,8 @@ def page(title, body, depth):
 FOOT = ("Suggestions come from a fixed rule that has never been Backtested: a lean, not a Recommendation.")
 
 
-INDEX_NAV = '<nav><a href="market/">Market →</a> · <a href="trades/">Trades →</a></nav>'
+INDEX_NAV = ('<nav><a href="market/">Market →</a> · <a href="trades/">Trades →</a> · '
+             '<a href="reviews/">Reviews →</a></nav>')
 
 
 def render_index(inv):

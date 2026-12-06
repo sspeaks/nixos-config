@@ -27,7 +27,9 @@ Env: as digest.py (WOWF_DATA_DIR, WOWF_DIGEST_ENV, WOWF_CLAUDE), plus WOWF_JOURN
 binary, default "journalctl"), WOWF_SITE_URL (the inventory site, for the push's link).
 
 Output: <data>/reviews/<YYYYMMDDTHHMMSSZ>.md plus -inputs.md.gz, and a copy on the inventory site
-(inventory/site/reviews/<stamp>.html, tailnet only), which the push links to. Stdlib only.
+(inventory/site/reviews/<stamp>.html, tailnet only), which the push links to, and the list of
+every review (reviews/index.html, linked from the inventory's nav). `--index` rebuilds the pages
+and the list from the saved reports without calling Claude. Stdlib only.
 """
 import datetime as dt
 import gzip
@@ -415,11 +417,38 @@ def push_parts(r, stamp):
 def page(r, stamp, now):
     """The report as a page on the inventory site (inventory/site/reviews/<stamp>.html)."""
     title = f"Trade review {_pt(now)} PT"
-    body = (f'<nav><a href="../">← Inventory</a> · <a href="../trades/">Trades →</a></nav>\n'
+    body = (f'<nav><a href="./">All reviews</a> · <a href="../">← Inventory</a> · '
+            f'<a href="../trades/">Trades →</a></nav>\n'
             f"<h1>{html.escape(title)}</h1>\n"
             f'<p><strong>{"Needs you" if r["needs"] else "All fine"}:</strong> {html.escape(r["line"])}</p>\n'
             f'<pre style="white-space: pre-wrap">{html.escape(r["body"])}</pre>')
     return dashboard.page(title, body, 1)
+
+
+def _stamp_epoch(stamp):
+    return dt.datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
+
+
+def write_index():
+    """inventory/site/reviews/index.html: every saved review (<data>/reviews/<stamp>.md), newest
+    first, with its flag and push line, each linking to its page. Linked from the inventory's nav."""
+    stamps = sorted((f.name[:-3] for f in OUT.glob("*.md")), reverse=True) if OUT.exists() else []
+    rows = []
+    for s in stamps:
+        r = split((OUT / f"{s}.md").read_text())
+        flag = "Needs you" if r["needs"] else "All fine"
+        rows.append(f'<tr><td><a href="{s}.html">{html.escape(_pt(_stamp_epoch(s)))} PT</a></td>'
+                    f'<td>{"<strong>" + flag + "</strong>" if r["needs"] else flag}</td>'
+                    f'<td>{html.escape(r["line"])}</td></tr>')
+    table = ('<table><thead><tr><th>When</th><th></th><th>Summary</th></tr></thead><tbody>\n'
+             + "\n".join(rows) + '\n</tbody></table>') if rows else \
+        '<p class="empty">No reviews yet. The first arrives at 06:45 PT.</p>'
+    body = ('<nav><a href="../">← Inventory</a> · <a href="../trades/">Trades →</a></nav>\n'
+            '<h1>Trade reviews</h1>\n<p class="muted">Claude\'s daily review of the trade automation, '
+            'newest first.</p>\n' + table)
+    site = SITE / "reviews" / "index.html"
+    site.parent.mkdir(parents=True, exist_ok=True)
+    site.write_text(dashboard.page("Trade reviews", body, 1), encoding="utf-8")
 
 
 def run(now=None):
@@ -440,6 +469,7 @@ def run(now=None):
     site = SITE / "reviews" / f"{stamp}.html"
     site.parent.mkdir(parents=True, exist_ok=True)
     site.write_text(page(r, stamp, now), encoding="utf-8")
+    write_index()
     title, body, headers = push_parts(r, stamp)
     digest.push(sec["NTFY_TOPIC"], title, body, headers=headers)
     digest.log(f"review saved reviews/{stamp}.md (needs you: {'yes' if r['needs'] else 'no'})")
@@ -455,6 +485,14 @@ def main(argv):
         return 0
     if "--inputs" in argv:
         print(build_inputs(time.time()))
+        return 0
+    if "--index" in argv:  # rebuild every review's page and the index from the saved reports
+        (SITE / "reviews").mkdir(parents=True, exist_ok=True)
+        for f in sorted(OUT.glob("*.md")) if OUT.exists() else []:
+            s = f.name[:-3]
+            (SITE / "reviews" / f"{s}.html").write_text(page(split(f.read_text()), s, _stamp_epoch(s)),
+                                                        encoding="utf-8")
+        write_index()
         return 0
     run()
     return 0
