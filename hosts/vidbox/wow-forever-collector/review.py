@@ -63,6 +63,9 @@ PLAN_GAP = sizing.MAX_AGE  # plans further apart than this: a stale stretch (siz
 # A run's lines (dashboard.SAID_*) that say the PC was off, or (as prefixes) that it answered.
 PC_OFF = (dashboard.SAID_PULL + "offline", dashboard.SAID_PC_OFF)
 PC_ON = (dashboard.SAID_PULL + "pulled", dashboard.SAID_PULL_FAILED, dashboard.SAID_PUSH, dashboard.SAID_PUSH_FAILED)
+# Quiet runs say SAID_PC_OFF since this deploy (2026-12-06 00:26Z); before it a plain "no change"
+# was printed with the PC on or off, so it says nothing about the PC.
+PC_STATE_SINCE = 1796516760
 
 
 # ---- the inventory job's runs, from the journal ------------------------------------------------
@@ -89,7 +92,8 @@ def runs(entries):
         pc = None
         if any(l in PC_OFF for l in lines):
             pc = "off"
-        elif any(l == dashboard.SAID_NO_CHANGE or l.startswith(PC_ON) for l in lines):
+        elif any((l == dashboard.SAID_NO_CHANGE and r["at"] >= PC_STATE_SINCE) or l.startswith(PC_ON)
+                 for l in lines):
             pc = "on"
         errors = [l for l in lines if "FAILED" in l or l.startswith("still failing")]
         failed = bool(errors) or any("Failed with result" in l or "status=1/FAILURE" in l for l in r["systemd"])
