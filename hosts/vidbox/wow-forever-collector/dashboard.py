@@ -1100,7 +1100,7 @@ def run(data, ssh, hold=None, today=None, now=None):
     if (ssh and not failed and not new_save and snapshot == state.get("built") and log_mtime == state.get("log_mtime")
             and not (online and snapshot != state.get("pushed")) and (inv_dir / "site" / "index.html").exists()
             and market_page.exists() and code == state.get("code")):
-        print("no change")
+        print("no change (PC off)" if mtime == "offline" else "no change")  # review.py reads PC-off stretches
         return 0
     if online:
         try:

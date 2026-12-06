@@ -406,13 +406,13 @@ def build_inputs(since, until, reason, p=None):
 # ---- run -----------------------------------------------------------------------------------
 
 
-def ask_claude(inputs, token=None):
-    """token=None uses whatever login the claude binary already has (for --try on the Mac)."""
+def ask_claude(inputs, token=None, prompt=PROMPT, ask="Write the digest from these inputs (provided on stdin)."):
+    """token=None uses whatever login the claude binary already has (for --try on the Mac).
+    prompt, ask: the system prompt file and the request (review.py passes its own)."""
     env = {**os.environ, **({"CLAUDE_CODE_OAUTH_TOKEN": token} if token else {})}
     r = subprocess.run(
         [CLAUDE, "-p", "--model", "opus", "--tools", "", "--no-session-persistence",
-         "--system-prompt-file", str(PROMPT),
-         "Write the digest from these inputs (provided on stdin)."],
+         "--system-prompt-file", str(prompt), ask],
         input=inputs, capture_output=True, text=True, env=env, timeout=900,
     )
     if r.returncode or not r.stdout.strip():
@@ -447,10 +447,11 @@ def _top_dip(p):
     return f"• Dipped: {d['name']} ({d['item']}): {_dip_text(d, p)}" + (f" +{more} more" if more else "")
 
 
-def push(topic, title, body, tags="moneybag"):
+def push(topic, title, body, tags="moneybag", headers=None):
+    """headers: more ntfy headers (Click, Priority, or Tags in place of tags)."""
     req = urllib.request.Request(
         NTFY + topic, data=body.encode(), method="POST",
-        headers={"Title": title, "Tags": tags, "User-Agent": "wowf-digest/0.1"},
+        headers={"Title": title, "Tags": tags, "User-Agent": "wowf-digest/0.1", **(headers or {})},
     )
     urllib.request.urlopen(req, timeout=30).read()
 

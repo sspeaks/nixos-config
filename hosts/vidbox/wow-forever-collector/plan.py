@@ -147,11 +147,15 @@ def _odds(history):
 
 def _dip_row(m, item, p, med, s, name, vendor):
     """A dip now, with what the sizing needs (sizing.py): spiking (the 72h median is a spike
-    wearing off, _spiking) and deposit (24h deposit per unit, copper; None when the vendor price
-    isn't known)."""
+    wearing off, _spiking), deposit (24h deposit per unit, copper; None when the vendor price
+    isn't known) and units_under_median (units listed at or under the median: what sells before a
+    Position listed there)."""
     cap = MAX_BUY * med
     levels = []  # [[unit price, units]] at or under the cap, cheapest first, one per price
+    under_median = 0
     for price, q in m.levels(item) or []:
+        if price <= round(med):
+            under_median += q
         if price <= cap:
             if levels and levels[-1][0] == price:
                 levels[-1][1] += q
@@ -160,7 +164,8 @@ def _dip_row(m, item, p, med, s, name, vendor):
     return {"item": item, "name": name(item), "now": p, "median": round(med), "cap": int(cap),
             "units_under_cap": sum(q for _, q in levels), "levels_under_cap": levels,
             "sold_lower": s.lower, "sold_central": s.central, "spiking": _spiking(m.depth_line[item], m.newest),
-            "deposit": None if vendor.get(item) is None else pricing.deposit(vendor[item])}
+            "deposit": None if vendor.get(item) is None else pricing.deposit(vendor[item]),
+            "units_under_median": under_median}
 
 
 def _spiking(line, t):
