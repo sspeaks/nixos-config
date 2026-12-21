@@ -375,7 +375,7 @@ def build_inputs(now, entries=None):
     fills, extra = [], []
     if lua.exists():
         db = parse(lua.read_text(encoding="utf-8", errors="replace")).get("ForeverScribeDB") or {}
-        fills = db.get("trades") or []
+        fills = pnl.with_ledger(db.get("trades") or [], DATA)  # the save holds only its newest fills
         extra = ["", f"(The last pulled save was copied {_dur(now - lua.stat().st_mtime)} before this review; "
                      "fills after it aren't in these figures.)"]
     else:

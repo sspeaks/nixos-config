@@ -8,6 +8,8 @@ Spec: .scratch/inventory-dashboard/spec.md (Pieces 2 and 3). Runs every minute o
      build (or, PC on, since the last push). Otherwise print "no change" and stop. State:
      <data>/inventory/check.json.
   1. Pull ForeverScribe.lua (SavedVariables) from wowpc over SSH into <data>/inventory/.
+     Its trade records are merged into <data>/inventory/fills.json (pnl.keep_fills), which keeps
+     every fill seen: the add-on keeps only its newest (trade-plan ticket 11).
      PC off or asleep: keep the last copy and carry on (not a failure).
   2. Price every character's bags with pricing.price_bags.
   3. Write the static site to <data>/inventory/site/ (index.html, <Character>/index.html,
@@ -158,7 +160,7 @@ def inventory(sv_text, archive, hold=None, today=None, cache_dir=None, log=None,
     chars = [(c.get("name") or key, c, _rows(c.get("slots")))
              for key, c in sorted((db.get("bags") or {}).items())]
     entries = [r for _, _, rows in chars for r in rows]
-    fills = db.get("trades") or []
+    fills = pnl.with_ledger(db.get("trades") or [], archive)  # the save holds only its newest fills
     uses = pnl.load_use_rows(archive) if uses is None else uses
     log = pnl.load_log(archive) if log is None else log
     now = int(time.time() if now is None else now)
@@ -1131,7 +1133,9 @@ def run(data, ssh, hold=None, today=None, now=None):
         print(SAID_PULL + "offline")
     inv = None
     if lua.exists():
-        inv = inventory(lua.read_text(encoding="utf-8", errors="replace"), data, hold=hold, today=today,
+        text = lua.read_text(encoding="utf-8", errors="replace")
+        pnl.keep_fills(data, (parse(text).get("ForeverScribeDB") or {}).get("trades") or [])
+        inv = inventory(text, data, hold=hold, today=today,
                         cache_dir=data / "pricing-cache")
     write_site(inv_dir / "site", inv)
     state["built"] = snapshot

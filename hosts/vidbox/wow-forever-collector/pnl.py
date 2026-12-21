@@ -63,6 +63,66 @@ def unit_value(list_price):
     return (list_price * (100 - CUT_PCT) + 50) // 100
 
 
+# ---- The fills ledger --------------------------------------------------------------------------
+# ForeverScribe keeps only its newest records (Trades.lua's CAP), so old fills drop out of the save.
+# vidbox keeps every fill it has seen in <data>/inventory/fills.json, merging each pulled save in
+# (dashboard.run), and every reader takes the save merged with it (trade-plan ticket 11).
+LEDGER = Path("inventory") / "fills.json"
+
+
+def _fill_key(t):
+    """What identifies a fill across saves: fields set when it's recorded, never ones added later
+    (confirmed, auctionId)."""
+    return (t["at"], t["kind"], t.get("char"), t.get("name"), t.get("itemId"), t.get("quantity"),
+            t.get("copper"), t.get("grossCopper"))
+
+
+def merge_fills(ledger, fills):
+    """The ledger with a save's fills merged in, oldest first. Two identical sales are two records,
+    so a fill is kept as many times as the ledger or the save holds it, whichever is more; a fill in
+    both takes the save's later fields (confirmed, auctionId)."""
+    out, seen = [dict(t) for t in ledger], {}
+    for i, t in enumerate(out):
+        seen.setdefault(_fill_key(t), []).append(i)
+    used = {}
+    for t in fills:
+        k = _fill_key(t)
+        n = used.get(k, 0)
+        used[k] = n + 1
+        if n < len(seen.get(k, [])):
+            out[seen[k][n]].update(t)
+        else:
+            out.append(dict(t))
+    return sorted(out, key=lambda t: t["at"])
+
+
+def ledger_path(data):
+    return Path(data) / LEDGER
+
+
+def load_ledger(path):
+    path = Path(path)
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def with_ledger(fills, data):
+    """A save's fills merged with <data>'s ledger (read only)."""
+    return merge_fills(load_ledger(ledger_path(data)), fills)
+
+
+def keep_fills(data, fills):
+    """Merge a save's fills into <data>'s ledger and write it if it changed. Returns the merged fills."""
+    path = ledger_path(data)
+    old = load_ledger(path)
+    new = merge_fills(old, fills)
+    if new != old:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text("[\n" + ",\n".join(json.dumps(t, sort_keys=True) for t in new) + "\n]\n")
+        tmp.replace(path)
+    return new
+
+
 def log_path(data=None):
     """Where the trade log is: <data>/trades.md given vidbox's data dir, else the repo's."""
     return Path(data) / LOG_NAME if data is not None else REPO_LOG
@@ -465,16 +525,27 @@ def line(s):
 
 
 def main(argv):
-    """pnl.py --line <ForeverScribe.lua> [plans dir]: the skill's line, from the saved fills and the
-    trade log (and the plans, for the odds, when given a copy of vidbox's plans/).
-    pnl.py --not-trades <ForeverScribe.lua>: the buy fills the log's Use rows mark, as JSON."""
+    """pnl.py --line <ForeverScribe.lua> [plans dir] [--ledger fills.json]: the skill's line, from
+    the saved fills and the trade log (and the plans, for the odds, when given a copy of vidbox's
+    plans/). The save holds only its newest fills, so give it a copy of vidbox's ledger
+    (<data>/inventory/fills.json) to count the older ones.
+    pnl.py --not-trades <ForeverScribe.lua> [--ledger fills.json]: the buy fills the log's Use rows
+    mark, as JSON."""
+    ledger = []
+    if "--ledger" in argv:
+        i = argv.index("--ledger")
+        if i + 1 >= len(argv):
+            print(main.__doc__, file=sys.stderr)
+            return 2
+        ledger = load_ledger(argv[i + 1])
+        argv = argv[:i] + argv[i + 2:]
     if argv[:1] not in (["--line"], ["--not-trades"]) or len(argv) not in (2, 3):
         print(main.__doc__, file=sys.stderr)
         return 2
     sys.path.append(str(HERE.parent / "addon"))
     from read_sv import parse
     db = parse(Path(argv[1]).read_text(encoding="utf-8", errors="replace")).get("ForeverScribeDB") or {}
-    fills = db.get("trades") or []
+    fills = merge_fills(ledger, db.get("trades") or [])
     skip = not_trades(fills, load_use_rows())
     if argv[0] == "--not-trades":
         print(json.dumps(skip))
