@@ -1,11 +1,24 @@
 {
   perSystem = { pkgs, lib, ... }:
     let
+      # On macOS, use Apple's /usr/bin/ssh. Local Network privacy blocks
+      # ad-hoc-signed binaries such as nixpkgs' ssh from reaching LAN hosts
+      # ("No route to host"), even when the terminal app is allowed; Apple's
+      # own binaries are exempt. Public hosts (proxy) work either way.
+      ssh =
+        if pkgs.stdenv.hostPlatform.isDarwin then
+          pkgs.runCommand "apple-ssh" { } ''
+            mkdir -p $out/bin
+            ln -s /usr/bin/ssh $out/bin/ssh
+          ''
+        else
+          pkgs.openssh;
+
       runtimeInputs = with pkgs; [
         bash
         git
         gh
-        openssh
+        ssh
         coreutils
         gnused
         gnugrep
