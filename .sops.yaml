@@ -1,14 +1,19 @@
 keys:
   users:
     - &sspeaks age1ngm5476nk6y7vqqj0anwqsf3vr4yw6ppr0wn20prrp6zv96g4fuswqzrlv
+    # Post-quantum (age 1.3+, ML-KEM-768 + X25519 hybrid). Generated 2026-12-22;
+    # the classical key above is dropped once every host is moved (rotation plan Phase 5).
+    - &sspeaks_pq age1pq18zfumn54kr6zy3skv5zqqrzd9a662jv63qkuk2rmq5ccmy927k65kz8fey35xdl49jfpjrpdg57fv4httnrwt9kkvsz4ukzwk642ee9jwayyqmum3ys0nydynddkp2ntfsg53pq88q7exezm8hufdmketmee2rnqkc0munp30hqczyfuszym0txfqjzujgyncgqjpyzvs3q3sh7cxqrhmk3j0k7rwv55qy9gef34lvx4lyy70uv3javmw4w5ejlky2jmmkzk6qgqg73mk85gqfnpwj8m9wmfgwt6z95h5wm5sdrydxtgp5eu9c9hrsznj8cwxja05elgpuntjf5uwj74p8llsdsyudmj7cj5m95hy6mfg9ck4djhupkhwnpsq7v4y6jpq6lq0y9k3qvvmgevkrtzk8lywa2x2e7e7pae75razg99y59yhn87jfjrdxk6g7skja3hxutp3s6ejxw29vfqp2q0lpxguhmp3fhm5ecymtqnxf5z5dfegy54r9tmczc0z9dn58yuylunmkjtp76wqkce4x8lrjchw6xqrua69hjz49v3fzghkcpj4vumh5hjfm2a2n4xykk2ypuech5qy9l9zfe8jfte5hyyj8y35svfsn0s45xcwcg5np3luukwrpmvsl5kdz3gjdm3fjhcfwsvv84y2y7ky9utc247qekwnnrrn9jg0x83xa2g256zqsh0uddzjf5yeaqffz829psga92fm7jk2n2kpwcjyackw5zmx4jk4pfz58ttz534kjuux3je9p49mpstcgu860le80fnrt7fafegpjmxy8sv0ec6qdk58yyfhwvwm66rg4ftyzuhktdrgauhdg87f2ttua9fd4m4da54gsgpdg4a2dpmwu4eaw6cjthvpzulf2lmj96m8cjp3phs5wlyqmauge2areusrft6m7gtxldl4qe863yh7u2q9ancnkcz3fp55wavg2evm9p7jut9qhvmvlhh2w5v5aun6vatvlzhdpuxfnsjsdq9spc7luz3f9qmphwvjfraxyemyxf4rgncrurht8mz20uzwn2nw4fuqjnc7l79vf8qdd7xfg2au6ryhxv28evtmwcpsuza3t3wqpvzzcvjn9ezwy2rhsavk94akfq6g2fj2epg2fnc25er5jg9gnxj3qz2573x7fru0h4fclsgaxxryfdf7pfzj3sqtc2pe9mp7qzc8az49cme0xf5q3t6vzedq6zpv5zv32ft4s3xzl92g4xj0j70cqky6vgt89nvqm8xccwl5j4y324cfuy394sq5xahp986fwd4fptfm85ggmu84pn6vc3nktxa809s8hrgjxruxpp34qqe66dp4kslx7akg9g44vl4z6yqsyh0mwcwwx22eyhzdpy4kcj9yds6c9v9l2q488v9syqarsktlzee3avxkms58ruyn5kj2ya3x7lca3rzlqa6a42yh73ec7hl7ca57zeywyncqwpunftmfqnksp9a2d5vjf48kr2n9pgpjhk07jkx0eqln04q27u3fmfngp2w7wxgqd9re6yn3wh82cwd8rd2s5fzx3z6d8669hqnyqjsd07fltxnmq3jane67zqtvetgsnjdej4qwp67q454mhx88c4xg8hhmdau8wwygvxyycg59esynpqt66fyxgyytzac9a7u3kl0r9eqjpyed9mm5gyfrgcj25h9g0a8ngf5gvu76wukeahgsrw2s39w57n0s8rgwe4pje8vdlswx0xzdyf0w3ydnxkx0gxe55wtjetv2p9eum9v2h5y0cjnzzng9naqgpmfp6vjedjc2xqy9a9cw8wgzp3artr0k0uq2qa3f2dxaa3re3kudsfjeux977d48sgpl2nup8a62rgzw0qksp629wwpntddhl2g93m573mr6ujkquyeyp8n6v6786teruhnrkdl
   hosts:
     - &mbp age1m02wz3xqkg6z0fflpdhvph0psw0vavhdusz9lzg3daa5aammc5xsxtwzds
     # Also covers the `nixpi4-bare` configuration: it runs on the same Pi 4 and
     # the same SD card, so it presents the same /etc/ssh/ssh_host_ed25519_key
     # and therefore the same age identity.
+    # nixpi and nixpi4-bare are off every recipient list for the time being
+    # (2026-12-22): nixpi.yaml is encrypted to sspeaks only, so they can't
+    # activate until they get a post-quantum key and are added back.
     - &nixpi age1nfquhf85wlt2ez7c4me0y8yqpcrnyn68vy7lkfu5tec873rad5gsmg2n3x
     - &nixosazure age1kw6rmz7v2v3p88tazheyv3a80ls55e2x8jy33svewu58q7w7gqzs2nuagp
-    - &nixosWSLwork age1rq8j2df482hyksxcatvmvetcta9lkvuyhwz3h52037d7xele7udq24pe23
     - &nixosWSL age1tu7k447prh3229y00nq2makh6a6a5f9c558djm92amzyahnwvy9qa0jv3r
     - &asahi age1wdfa5rgtmpnf5v40gy0n0fr7sldjeqkqqgn74euqjy5nd4elq9asnfps6n
     - &nixpi5 age1q9khmexesfhl56c4ste9ur59fdcyfauy728jvmzlay2nhvlz74ssvh784j
@@ -18,6 +23,8 @@ keys:
     # Derived from its host key with ssh-to-age after its NixOS install -- a
     # host has no identity until it has been installed.
     - &vidbox age1wz428avkqmw3catrxxjz42ajctyjjhzr4fagjwfsruwyl2s8tq9scjwsv4
+    # vidbox's post-quantum key: /var/lib/sops-nix/pq-key.txt, made by scripts/sops/pq-host-key.sh.
+    - &vidbox_pq age1pq1pjptyjyfktyaz5xj0qfwcwgt7hqg7maynhpm9duswc5p924egyrxpexqc9yqp2jfc74k5xrxs63v5xpfzujsscqy4x42p5rdcfqtf2c2gylqg02zvw2z7jqf0hxzwyl8pta2fz2jysg7fgd20rtvwqu5yl84zuzwzxytsm9zwtq4k3mztnlqk27wexrcjfr3w2cxzhxpqafx3gcna3twnzrr4lgg67luzlty9rljjsrkclp202stefryc23ffzqphf50t72v0rfpmz0me3548rcggtrle3tk8v5qwmvpynmd2stczeq9jhqrsht5s0828496qn6gkjzfg9q0ftd38662jq4gfpv0f928jd2a3apcpk9pya2dkl9xzuwqq2nq3hurlq655mrnq3zcxvwrdmxtk7v6nr9gd7ynveqt555vvjjqhe3vspp5y6tvd2f8mfwfnkrkzs53dew8gxyp33r36apwd2rscwgznhkxzj3m5009322nhqz3elghjsyzg95x2yveqfwcnkew9uefxyfxvrxlqwm5vvgy7js69lxrsmstt5jq5826mj02w9f6t8du4amszkt63gqprx5mhv2fpxcucuz4ef3zkeeznnz0swnc5m32n8x69q4m5g52kjsngz4hq39jr0rh5vk4w7acms7wv6ytq8ty0rqky7qdewkpj23x0u9p5h468nx28uhwfrmv8vdfnkqxsgdf7wet4hfyw3yg5f4wusnu3yr8g0x98u8utgq37cqvtj3ppqdsntlypennkt9kgksw236589gyq2uqrv9yfrk96fzflscx5nrgz3y6jtq4gxtujuuxka6z5gm498ev0caetnlgljjqv52cmv9me0p936lsv0s9xqu2egt2ryq8mpvgkytmgjly5ps3zzm5j55xcu8rqhpuryp9j9d7pxalqgrzfntufq4ufg7r7qxn8fzwaeq3x4kcyv3xedwue2w8dw3y787q26jm9pfzyfn9kc55n0r0etuc50c6zrurklurjgkdfgu7n8x85e8xxa84939jucltr7665ge9alfezs32kqz4kx7jwwvreqgjpamh2hnanfc45xt4d9fwdpdmqp86cmzr25q0q9jd6x4l7r4pzasprvknhvmlw6q8xt9l797yt268nydnyn2urgg5vfy9ucwzjvdv3luc4vpa0s43epm8gff5yllysy0fh0mjusugn5798x6ertlue7r5yfk7gsngprpn3ypnhv7ffcaw40qzzm8f9a9shvtvs0xerply8z5m7h8grquxduwya5jgs648kte0yua3p3222jvr8p5e0unqqmufw0ydre6nudghqlnn43w8hz8mj2nqvtz47fmsqdutjelxy4hkhzrxcuj43x725uhzs0wnkjvpkksqhymey6dmr7a8jqq5yue6fsprl6d5zs25km88p83herfzjsevsf6cte98l4kg9x3zymjpcc9x452kmxn69g4ucgshqwqpx37hhefdjkmfz97g3wuxchvpn35sgw5dgjqqykmfzf5aqyz88yjyjcst33m4yht5relus8mgg9vjeagqn5qn6ce6xf74zn7sqwckf366h6pgymexzk26z77cygyu8atrq264tvlnd4q2y2fc3gc235rpv3n93qvkd20hq5h2qwkh8wtpltrzhldhjpdtwedjftqdmemg0ujr664ucy8wz5vjn95z4nyv0ypfrpr6xjd209k0kds8zcxqstuz0el8jslr9xl5mfhpkfsjxd5udypehyy75elnm2m7dx5en3tkvye8tvt55g0q9yvra4397hvnxjvergfx4xuj8xdzll550fx7xyctdagvyevz3h2r2hnd42dlz2edv0rzj7whlz0en55dxhht0dftht54f2njnx6z3pr4uc7rah72wagnsahsjqwc5yw80scelupv
     # The Time Machine Pi (hostname raspberrypi), from its ssh_host_ed25519_key.
     - &raspberrytimemachine age1czhe0dzy5w7acnm8wr75cjyassmzl4jmed23056npnwmdkhc63vsh950jh
 creation_rules:
@@ -44,66 +51,69 @@ creation_rules:
     key_groups:
       - age:
         - *sspeaks
+        - *sspeaks_pq
   # P4: the replacement Azure edge.
   - path_regex: secrets/proxy\.yaml$
     key_groups:
       - age:
         - *sspeaks
+        - *sspeaks_pq
         - *proxy
   # P3.2: the home host that takes vid-stream's workload off Azure.
   - path_regex: secrets/vidbox\.yaml$
     key_groups:
       - age:
         - *sspeaks
+        - *sspeaks_pq
         - *vidbox
+        - *vidbox_pq
   # Shared secrets: all hosts need these (user password, ssh key, etc.)
   - path_regex: secrets/common\.yaml$
     key_groups:
       - age:
         - *sspeaks
+        - *sspeaks_pq
         - *mbp
-        - *nixpi
         - *nixosazure
-        - *nixosWSLwork
         - *nixosWSL
         - *asahi
         - *nixpi5
         - *proxy
         - *vidstream
         - *vidbox
+        - *vidbox_pq
         - *raspberrytimemachine
   # Azure-only secrets (pogbot, wireguard server)
   - path_regex: secrets/nixos-azure\.yaml$
     key_groups:
       - age:
         - *sspeaks
+        - *sspeaks_pq
         - *nixosazure
   # Vid-stream-only secrets
   - path_regex: secrets/vid-stream\.yaml$
     key_groups:
       - age:
         - *sspeaks
+        - *sspeaks_pq
         - *vidstream
   # Nixpi-only secrets (wifi, wireguard client)
   - path_regex: secrets/nixpi\.yaml$
     key_groups:
       - age:
         - *sspeaks
-        - *nixpi
+        - *sspeaks_pq
   # Nixpi5-only secrets (authentik)
   - path_regex: secrets/nixpi5\.yaml$
     key_groups:
       - age:
         - *sspeaks
+        - *sspeaks_pq
         - *nixpi5
   # Asahi-only secrets (wireguard client)
   - path_regex: secrets/asahi\.yaml$
     key_groups:
       - age:
         - *sspeaks
+        - *sspeaks_pq
         - *asahi
-  - path_regex: secrets/nixos-work\.yaml$
-    key_groups:
-      - age:
-        - *sspeaks
-        - *nixosWSLwork

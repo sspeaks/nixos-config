@@ -10,7 +10,6 @@ Personal NixOS configuration flake managing multiple hosts, home-manager profile
 | `nixpi4-bare` | aarch64-linux | Deployed configuration of the same Pi 4 — Pogbot and Boggle over WireGuard |
 | `nixpi5` | aarch64-linux | Raspberry Pi 5 — Authentik (PostgreSQL 16), Home Assistant, go2rtc, SnappyMail |
 | `NixOS-WSL` | x86_64-linux | WSL dev environment |
-| `NixOS-WSL-work` | x86_64-linux | WSL dev environment (work) |
 | `proxy` | aarch64-linux | Public Azure edge — eight Caddy vhosts and the WireGuard listener |
 | `raspberrytimemachine` | aarch64-linux | Raspberry Pi 4 — Time Machine appliance with a USB backup disk; network hostname remains `raspberrypi` |
 | `vidbox` | x86_64-linux | Home server — video streaming, AI coaching, todo-tui, fleet controller |
@@ -187,7 +186,7 @@ The workflow [.github/workflows/host-build-cache.yml](.github/workflows/host-bui
 
 The workflow runs on pushes to `main` and can also be started manually via `workflow_dispatch`.
 
-`NixOS-WSL`, `NixOS-WSL-work`, and `vm` remain flake configurations but are not
+`NixOS-WSL` and `vm` remain flake configurations but are not
 part of this cache workflow. Both Pi 4 variants are built; they are alternatives
 for one physical machine, not two deployed hosts.
 
