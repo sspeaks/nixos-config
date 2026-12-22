@@ -5,16 +5,16 @@
 
 buildNpmPackage rec {
   pname = "squad-cli";
-  version = "1.1.0";
+  version = "2.0.0";
 
   src = fetchurl {
     url = "https://registry.npmjs.org/@bradygaster/squad-cli/-/squad-cli-${version}.tgz";
-    hash = "sha512-BrbyctLqv4KqhaOcT9/F097hBMJfqCLLHOPWn0fGFpz9X5g3Kj6+PGXkNRD6DCbuaIzCRhP61MUqpwZLq5Zqkg==";
+    hash = "sha512-0P2i1QTGeLl4VRCtqGFBZQPwKOba5cxT6B+sK+zTb7iSHSOtv6XKa8hAbhshgGN+Xt0i0y5J8XBTQqJ8EFmMEA==";
   };
 
   sourceRoot = "package";
 
-  npmDepsHash = "sha256-/GtZXd2aaEhUiXCILdF8JYOd4qAZiz681jt+hr5K/rU=";
+  npmDepsHash = "sha256-GJ/0pdmVILTZh12HvsmQsK1VLvUPuuzFZ2v5Cj7AOjI=";
   npmInstallFlags = [ "--omit=dev" ];
 
   postPatch = ''

@@ -1,0 +1,4 @@
+# `matches!` hides a `_` arm: write an exhaustive `match`, so a new variant is a compile error.
+disallowed-macros = [
+  { path = "std::matches", reason = "write an exhaustive match with no _ arm" },
+]

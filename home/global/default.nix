@@ -33,7 +33,7 @@
             "%h/.local/state/nix/profiles/home-manager"
             "%h/.local/state/nix/profiles/profile"
           ];
-          trim = p: "${config.nix.package}/bin/nix-env --profile ${p} --delete-generations 14d";
+          trim = p: "${pkgs.nix}/bin/nix-env --profile ${p} --delete-generations 14d";
         in
         map (p: "-${trim p}") profiles;
     };
