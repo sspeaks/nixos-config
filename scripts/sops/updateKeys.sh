@@ -3,10 +3,14 @@ set -euo pipefail
 
 if [ -z "${_SOPS_WRAPPED:-}" ]; then
   export _SOPS_WRAPPED=1
-  exec nix shell nixpkgs#sops nixpkgs#ssh-to-age --command bash "$0" "$@"
+  exec nix shell --inputs-from "$(cd "$(dirname "$0")/../.." && pwd)" nixpkgs#sops --command bash "$0" "$@"
 fi
+
+# Decrypt with the personal post-quantum key (the only key that opens every
+# file), not a host key: host keys are no longer recipients.
+export SOPS_AGE_KEY_FILE="${SOPS_AGE_KEY_FILE:-$HOME/.config/sops/age/keys.txt}"
 
 DEFAULT_SECRETS="secrets.yaml"
 SECRETS_FILE="${1:-$DEFAULT_SECRETS}"
 
-SOPS_AGE_KEY="$(sudo cat /etc/ssh/ssh_host_ed25519_key | ssh-to-age -private-key)" sops updatekeys "$SECRETS_FILE"
+sops updatekeys "$SECRETS_FILE"
