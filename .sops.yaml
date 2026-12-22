@@ -17,6 +17,7 @@ keys:
     - &nixosWSL age1tu7k447prh3229y00nq2makh6a6a5f9c558djm92amzyahnwvy9qa0jv3r
     - &asahi age1wdfa5rgtmpnf5v40gy0n0fr7sldjeqkqqgn74euqjy5nd4elq9asnfps6n
     - &nixpi5 age1q9khmexesfhl56c4ste9ur59fdcyfauy728jvmzlay2nhvlz74ssvh784j
+    - &nixpi5_pq age1pq1d2g4tfay9wczrrnajadq3p6rd8g6sp2e90phrq5nlykh0c4r30z9qymsswdtv7khw4f8uy4j4r9ggkuy2pkgwqwh39h8ascqw3v3d8qkzdxuwmffhqunnwc6qygtmgkujfxwrpuxa08j3g23qhzcwrq8sjskxhg4qczwngt9mspfcrrnem2v52wsj23vcv7p7jkf8v4e2kxm889d6r94ngpyhyqfcunsqvsgj4wne88kyf2lptcmc83c9v2ce3wyq4y29v6x2d2m2cmkqvupf06yxw0wzvjp52k8dckq0fwssuum0v56v0qxs5szcqn3xpa48srk8wnvw7kvqljmw7qc26d9wh92v3yl43j2lydhq7vp05lrqdk3njsqm4n82jux98dvhmtmhgazjv5v69498qdexyn3fxmv0dpyhr8y9932ytqjjpyh5kdls964ppm4u8y34m2g3a46s967ghluztrtc79mqweqlquc9n2qevm53p4mzqyptcmtqj94ju7nr94vntze29x0y6aeyn6e8u2yvedup0zf6dj0y8yv2g5f0ppaghg6tda9cu4627s38zkqy2eyw9adns0uqw9c0hr3yk8ne7jsqs0g8dxttg9emtnce9unzgtyclhugxnnmqrkr4tm7u6xc2nxg0hzzehz5xup6e2tgc4pqj2ng2g4ds039x4mfly93zzrnr9d2dnym33q0pqphnsm9k7n3wggtnxrtpjlwzgpyqjcd5ev04tfhg03rsjmkwcc8rdj0nhvtnset8vaaxfrew6ktrzqlke9n4ntvf6wgzzqt6gvu6zruwvgfh3l2963efmjr3ddun55qd93cpjjwwyv4djzf2y3ys24jxmkhv6wc9nhvxspujy3h6vpjxkcx2quy5uts0pl7hxq29sj3sse23hmeyl2q40l84vdepjtgxaj9ls6ysv8qz4f5s3zr7jnv9t44r4hdsja708y6ydlaaf6arqewmakgv4v9zxdf9e2d6jpc5qesymhyhzx8qa7md9lxwf4w57fx758ktzekqsqg59zfat823fu8retffk8rwj68ajj0svylv6hwadgxqw79fyun7aysuvedzkfyhwyt9vlvu4cu7tvzhexnt8z4e6jsf6jr2d70ykp6yjswt252qs90g3m7sz3jduvs4ujdtf398zf2l3yeqr0dea28wstnlzucjsj599tj3m8v3gmgzgjpzrxe3qxvqffn8q5gskgex69dznrjfsekq40ey72nppr7g49s0px0u05kl0r5kcgjf3hq9psl675wxf5xu64q5rnzeefej3gd8qv4dmq2n6xfpm0akvm3dtj4pm6p55zz7wwschxhfv5kr9fjqmgep9wy36euf0vfwmu3d4m74kvnf95ssel8dftjfax36csldekjekqeps782klkjyyhppk4u0mjvphjkdwp2qlz43876wgmyqcdr4kw7xfx4yd0gug3ean02ctqdwpxhgcgpqefwwq7cf4ufg2suz3znkl54a59pwtjhtgkh4mzad8ds5qj52sdw28yx5j28z4hzvuyl4u2g2wtacny7sp0yjgqlp6f08rcq524yxvygqmnjnxe5w05u3wex80zp7rzkjvqx58tpcgvnhz48yccsdvs993l4ekds85geamk7hkm3gj9wm9tnmmfcwe3nkmqpce25jga79cngntrwvcw528nr98rzqnuvpsll2v2vjcca60z7vdv3utrj36wetctkyv4suas0xgqv9j9pahs22gxtg45qru8s873qelendh7krpccsppnl06uz5pccvp7v30g0f0kv6y2h9yj3wlfzstp55gqanm3uzl2h97e0v7ra04sa9k99m8cd5sgnayx3yegv37dstxykrz9yd8hq5kh2504g4wcvy5pv5jjx5p0mem0p996t0vypp0tff
     - &proxy age15fp39am5ghay6hcrwrseyz3ksrhdqtjyehatrc3hxeyr0l08sp7s59pa62
     - &vidstream age1sxpm3la3wdl6k5qyrzrlky34tc9kk3ewrklu48nf99hr4dzwep3qvj9v6y
     # The physical home server that replaced the lost Hyper-V vidbox.
@@ -78,6 +79,7 @@ creation_rules:
         - *nixosWSL
         - *asahi
         - *nixpi5
+        - *nixpi5_pq
         - *proxy
         - *vidstream
         - *vidbox
@@ -110,6 +112,7 @@ creation_rules:
         - *sspeaks
         - *sspeaks_pq
         - *nixpi5
+        - *nixpi5_pq
   # Asahi-only secrets (wireguard client)
   - path_regex: secrets/asahi\.yaml$
     key_groups:
