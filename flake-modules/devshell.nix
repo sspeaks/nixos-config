@@ -80,7 +80,6 @@ in
             command = ''exec nix run "''${PRJ_ROOT:-.}#check-temporary-fixes"'';
           }
         ];
-        devshell.startup.pre-commit-install.text = config.pre-commit.installationScript;
       };
     };
 }

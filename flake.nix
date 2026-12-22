@@ -94,10 +94,6 @@
       url = "github:hercules-ci/flake-parts";
       inputs.nixpkgs-lib.follows = "nixpkgs";
     };
-    git-hooks = {
-      url = "github:cachix/git-hooks.nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     devshell = {
       url = "github:numtide/devshell";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -118,7 +114,6 @@
         inputs.flake-root.flakeModule
         inputs.devshell.flakeModule
         inputs.home-manager.flakeModules.home-manager
-        inputs.git-hooks.flakeModule
         ./flake-modules/systems.nix
         ./flake-modules/overlays.nix
         ./flake-modules/packages.nix
@@ -130,7 +125,6 @@
         ./flake-modules/devshell.nix
         ./flake-modules/hosts.nix
         ./flake-modules/home.nix
-        ./flake-modules/git-hooks.nix
         ./flake-modules/modules.nix
       ];
     };
