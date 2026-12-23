@@ -1,7 +1,6 @@
 # The chord learning game at https://chords.sspeaks.net, open to anyone: its game
 # server serves the site, and sign-in through Authentik. The edge proxies to it
-# over wg-edge (hosts/proxy/edge.nix). The older tailnet-only copy is separate:
-# chord-learning-game.nix.
+# over wg-edge (hosts/proxy/edge.nix).
 #
 # Only the host's side is here. The program comes from the game's own repo, whose
 # scripts/deploy-chords.sh copies each version to /srv/chords/releases/<version>,
