@@ -39,6 +39,9 @@ in
         Attrset of name -> live SQLite path. Backed up with the `.backup`
         command rather than a file copy, so a WAL-mode database is captured
         consistently instead of being torn mid-transaction.
+
+        A database that has never been backed up may be missing: its service
+        may not have run yet. Once there is a copy, a missing one is a failure.
       '';
     };
 
@@ -73,9 +76,14 @@ in
         sqliteDumps = lib.concatStringsSep "\n"
           (lib.mapAttrsToList
             (name: live: ''
-              ${pkgs.sqlite}/bin/sqlite3 ${live} ".backup '${cfg.stagingDir}/sqlite/${name}.db.new'"
-              ${pkgs.coreutils}/bin/mv ${cfg.stagingDir}/sqlite/${name}.db.new \
-                ${cfg.stagingDir}/sqlite/${name}.db
+              if [ ! -e ${live} ] && [ ! -e ${cfg.stagingDir}/sqlite/${name}.db ]; then
+                # sqlite3 would create it, empty and owned by root.
+                echo "${name}: no database at ${live} yet; skipped" >&2
+              else
+                ${pkgs.sqlite}/bin/sqlite3 "file:${live}?mode=rw" ".backup '${cfg.stagingDir}/sqlite/${name}.db.new'"
+                ${pkgs.coreutils}/bin/mv ${cfg.stagingDir}/sqlite/${name}.db.new \
+                  ${cfg.stagingDir}/sqlite/${name}.db
+              fi
             '')
             cfg.sqliteDatabases);
 

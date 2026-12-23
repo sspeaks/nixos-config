@@ -109,4 +109,9 @@ in
   };
 
   networking.firewall.interfaces.wg-edge.allowedTCPPorts = [ port ];
+
+  # Players' accounts and progress, in the daily offsite backup as
+  # /var/backup/offsite/sqlite/chords.db. The game's docs/restoring.md says how to
+  # put a copy back.
+  services.resticOffsite.sqliteDatabases.chords = "/var/lib/chords/game.sqlite";
 }
