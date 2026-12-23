@@ -23,6 +23,7 @@ in
     ./fleet-controller.nix
     ./wow-forever-collector.nix
     ./chord-learning-game.nix
+    ./chords.nix
     ../../modules/restic-offsite.nix
     inputs.home-manager.nixosModules.home-manager
     inputs.determinate.nixosModules.default

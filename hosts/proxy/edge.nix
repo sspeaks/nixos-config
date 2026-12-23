@@ -135,6 +135,13 @@ in
           }
         '';
 
+        # The chord learning game on vidbox. Open to anyone; it does its own
+        # sign-in, against Authentik, so nothing is gated here. It compresses its
+        # own files, and needs Origin and Set-Cookie passed through (the default).
+        "chords.sspeaks.net".extraConfig = ''
+          reverse_proxy 10.10.0.5:8787
+        '';
+
         "auth.sspeaks.net".extraConfig = ''
           reverse_proxy 10.10.0.2:9000
         '';
