@@ -86,6 +86,9 @@
       # nixpi5 shares root Home Manager modules, so keep system pkgs aligned.
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Only for the Pi kernels. Keeps upstream's nixpkgs pin (no follows), since
+    # nixos-raspberrypi.cachix.org holds kernels built with exactly that pin.
+    nixos-raspberrypi-cached.url = "github:nvmd/nixos-raspberrypi/develop";
     treefmt-nix = {
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";

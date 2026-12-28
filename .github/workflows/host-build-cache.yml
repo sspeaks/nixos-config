@@ -74,8 +74,8 @@ jobs:
           xargs -a closures.txt cachix push "$CACHIX_CACHE_NAME"
 
 
-  build-nixpi:
-    name: Build nixpi closures
+  build-nixpi4-bare:
+    name: Build nixpi4-bare closure
     runs-on: ubuntu-24.04-arm
     env:
       CACHIX_CACHE_NAME: sspeaks-nix
@@ -96,26 +96,18 @@ jobs:
           name: ${{ env.CACHIX_CACHE_NAME }}
           skipPush: true
 
-      # Both Pi 4 variants share a runner to reuse the first build's store.
-      - name: Build host closures (no activation, no credential)
+      # The alternate travel-router config, nixpi, is not deployed. Its custom
+      # kernel is in no cache, so it is not built here.
+      - name: Build host closure (no activation, no credential)
         run: |
           set -euo pipefail
-          : > closures.txt
-          paths='{}'
-          for host in nixpi nixpi4-bare; do
-            path="$(nix build --show-trace --print-build-logs --accept-flake-config \
-              --no-link --print-out-paths \
-              ".#nixosConfigurations.$host.config.system.build.toplevel")"
-            printf '%s\n' "$path" >> closures.txt
-            # Only nixpi4-bare is fleet-managed; nixpi is an alternate config.
-            case "$host" in
-              nixpi4-bare)
-                paths="$(jq --arg h "$host" --arg p "$path" '.[$h] = $p' <<< "$paths")" ;;
-            esac
-          done
+          path="$(nix build --show-trace --print-build-logs --accept-flake-config \
+            --no-link --print-out-paths \
+            .#nixosConfigurations.nixpi4-bare.config.system.build.toplevel)"
+          printf '%s\n' "$path" > closures.txt
           cat closures.txt
-          jq -n --arg sha "$GITHUB_SHA" --argjson paths "$paths" \
-            '{"headSha": $sha, "paths": $paths}' > host-paths-nixpi4.json
+          jq -n --arg sha "$GITHUB_SHA" --arg path "$path" \
+            '{"headSha": $sha, "paths": {"nixpi4-bare": $path}}' > host-paths-nixpi4.json
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -314,7 +306,7 @@ jobs:
     # Runs only when all fleet-relevant build jobs succeed.  The artifact
     # produced here is what update-fleet downloads to learn exact store paths
     # without performing local nix evaluation.
-    needs: [build-x86-linux, build-nixpi, build-nixpi5, build-images]
+    needs: [build-x86-linux, build-nixpi4-bare, build-nixpi5, build-images]
     runs-on: ubuntu-latest
     steps:
       - name: Download all host-path fragments

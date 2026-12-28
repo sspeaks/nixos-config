@@ -23,6 +23,9 @@
   };
 
   boot.loader.raspberry-pi.bootloader = "kernel";
+  # Prebuilt in nixos-raspberrypi.cachix.org. Setting boot.kernelPatches would
+  # force a local build.
+  boot.kernelPackages = inputs.nixos-raspberrypi-cached.packages.aarch64-linux.linuxPackages_rpi5;
 
   environment.systemPackages = [
     pkgs.libraspberrypi

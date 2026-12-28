@@ -18,6 +18,10 @@
     ./workloads.nix
   ];
 
+  # nixos-hardware's Pi 4 kernel is in no binary cache. Use the one prebuilt in
+  # nixos-raspberrypi.cachix.org; boot.kernelPatches would force a local build.
+  boot.kernelPackages = inputs.nixos-raspberrypi-cached.packages.aarch64-linux.linuxPackages_rpi4;
+
   networking = {
     hostName = "nixpi4-bare";
     useDHCP = lib.mkDefault true;
