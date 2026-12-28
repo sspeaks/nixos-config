@@ -1,4 +1,4 @@
-{ ... }:
+{ pkgs, ... }:
 let
   inherit (import ./lib.nix) snacksKey;
 in
@@ -36,7 +36,14 @@ in
         };
       };
       # Drives rust-analyzer itself; cargo/rustc come from the project's dev shell
-      rustaceanvim.enable = true;
+      rustaceanvim = {
+        enable = true;
+        # Its tests pull in lldb, which fails to build from source on darwin
+        # (xcrun codesign isn't in the sandbox) whenever the cache lags nixpkgs
+        package = pkgs.neovimUtils.buildNeovimPlugin {
+          luaAttr = pkgs.neovim-unwrapped.lua.pkgs.rustaceanvim.overrideAttrs { doCheck = false; };
+        };
+      };
     };
 
     keymaps = [
