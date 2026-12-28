@@ -565,8 +565,8 @@ fn main() {
         format!("{} {}", std::env::var("TERM_PROGRAM").unwrap_or_default(), std::env::var("TERM").unwrap_or_default())
     };
     let lower = outer.to_lowercase();
-    if !["ghostty", "kitty", "wezterm"].iter().any(|k| lower.contains(k)) {
-        eprintln!("Needs a terminal with the Kitty graphics protocol (Ghostty, Kitty, WezTerm); got: {outer:?}");
+    if !["ghostty", "kitty", "wezterm", "rex"].iter().any(|k| lower.contains(k)) {
+        eprintln!("Needs a terminal with the Kitty graphics protocol (Ghostty, Kitty, WezTerm, Rex); got: {outer:?}");
         std::process::exit(1);
     }
     if in_tmux {
