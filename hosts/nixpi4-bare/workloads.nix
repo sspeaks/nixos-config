@@ -7,35 +7,32 @@ let
     sopsFile = ../../secrets/nixpi.yaml;
   };
 
-  # Compatibility fixes for pogbot's Python dependencies.
-  pythonOverrides = _: pythonPrev:
-    {
-      inline-snapshot = pythonPrev.inline-snapshot.overridePythonAttrs (
-        old:
-        lib.optionalAttrs (old.version == "0.34.2") {
-          # Upstream's generated-doc snapshots track older Black/Rich output.
-          disabledTestPaths = (old.disabledTestPaths or [ ]) ++ [ "tests/test_docs.py" ];
-        }
-      );
-    }
-    // {
+  # pogbot's flake asks for Python 3.12, which nixpkgs barely caches and newer
+  # Sphinx no longer supports. Give it a newer interpreter under that name.
+  pogbotPython = pkgs.python314.override {
+    packageOverrides = pythonFinal: pythonPrev: {
       buildPythonPackage = args:
         pythonPrev.buildPythonPackage (
-          if lib.isAttrs args && (args.pname or null) == "discord_ext_voice_recv" then
+          if !lib.isAttrs args then args
+          else if (args.pname or null) == "discord_ext_voice_recv" then
             args // {
               postPatch = (args.postPatch or "") + ''
                 substituteInPlace discord/ext/voice_recv/__init__.py \
                   --replace-fail "__version__ = '0.5.2a'" "__version__ = '${args.version}'"
               '';
             }
-          else
-            args
+          else if (args.pname or null) == "discord_py" then
+          # Python 3.13 removed audioop from the standard library.
+            args // {
+              propagatedBuildInputs = args.propagatedBuildInputs ++ [ pythonFinal.audioop-lts ];
+            }
+          else args
         );
     };
-  patchedPython312 = pkgs.python312.override { packageOverrides = pythonOverrides; };
+  };
   patchedPkgs = pkgs // {
-    python312 = patchedPython312;
-    python312Packages = patchedPython312.pkgs;
+    python312 = pogbotPython;
+    python312Packages = pogbotPython.pkgs;
   };
 in
 {

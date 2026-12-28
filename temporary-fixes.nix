@@ -28,27 +28,15 @@ let
 in
 {
   overlays = [
-    (_: _: { })
+    # nixpkgs' new pythonMetadataCheckPhase requires pname to match the Python
+    # project name, but waagent's metadata says "WALinuxAgent". Drop once
+    # nixpkgs renames the package or skips the check itself.
+    (_: prev: {
+      waagent = prev.waagent.overrideAttrs { dontCheckPythonMetadata = true; };
+    })
   ];
 
-  hostModules = {
-    # glibc 2.44's arm64 UAPI headers use `__u128`, which older kernel trees
-    # lack in tools/include/linux/types.h, so resolve_btfids fails to build.
-    # nixos-raspberrypi only applies the fix (upstream 10a47fb67340) when
-    # `pkgs.kernelPatches ? tools_128bit_types`, and nixpkgs has dropped that
-    # attribute, so nixpi5's vendor 6.18.64 kernel lost it. Drop once that
-    # kernel includes the commit (the patch will then fail to apply).
-    nixpi5 = { pkgs, ... }: {
-      boot.kernelPatches = [rec {
-        name = "tools-add-128-bit-integer-types-for-aarch64";
-        patch = pkgs.fetchpatch {
-          name = name + ".patch";
-          url = "https://github.com/torvalds/linux/commit/10a47fb67340bca274276faf855d7d460afd9a7a.patch";
-          hash = "sha256-w6ZnvodW2kS3bqtZVvVN5qDt1Zc7fJvnywki3MBsER0=";
-        };
-      }];
-    };
-  };
+  hostModules = { };
 
   inherit noticeTargets verifyTargets manualChecks;
 }

@@ -23,7 +23,7 @@ in
     "sspeaks@darwin" = mkHome "aarch64-darwin" [
       ../home/sspeaks.nix
       ../home/features/fonts
-#      ../home/features/ghostty
+      # ../home/features/ghostty
       {
         # Spotlight doesn't index symlinked .app bundles; copy them into ~/Applications instead.
         targets.darwin.linkApps.enable = false;

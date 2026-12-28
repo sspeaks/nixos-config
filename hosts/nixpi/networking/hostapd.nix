@@ -13,7 +13,7 @@
   boot.kernelPatches = [{
     name = "cfg80211-config";
     patch = null;
-    extraStructuredConfig = with lib.kernel; {
+    structuredExtraConfig = with lib.kernel; {
       EXPERT = yes;
       CFG80211_REQUIRE_SIGNED_REGDB = no;
       CFG80211_CERTIFICATION_ONUS = yes;
