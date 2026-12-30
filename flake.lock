@@ -124,11 +124,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796329372,
-        "narHash": "sha256-4wfv9gDyNX3h8ODMxn+uFXovaMebexE+hlPpOq+BFbg=",
+        "lastModified": 1798594901,
+        "narHash": "sha256-7Ug2yZseI+CeNVXymcFGOtUfeXO++NeHJjpIIqogNXA=",
         "owner": "sspeaks",
         "repo": "boggle-sovler",
-        "rev": "5a375ed732130468efd3a33e7ca7062a00e6096e",
+        "rev": "26222965c862110de1524e5373d73ec3fc153f81",
         "type": "github"
       },
       "original": {
